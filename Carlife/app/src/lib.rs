@@ -1,10 +1,13 @@
 pub type AppResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 mod audio;
+mod avc;
+mod carlife_ingress;
 mod carlife_output;
 mod diagnostics;
 mod prod_gadget;
 mod projection_led;
 mod proxy_rpc;
+mod sources;
 mod ui;
 pub use diagnostics::monitor;
 pub use ui::connection as connection_ui;

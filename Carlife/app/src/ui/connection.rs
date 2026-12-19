@@ -1,8 +1,5 @@
 //! Connection UI scheduling using the existing framebuffer/H.264 pipeline.
-use crate::{
-    AppResult,
-    proxy_rpc::avc::{ParameterSets, is_idr},
-};
+use crate::{AppResult, avc::ParameterSets};
 use bytes::Bytes;
 #[derive(Clone, PartialEq, Eq)]
 pub enum UiState {
@@ -20,32 +17,6 @@ impl std::fmt::Debug for UiState {
 pub type RenderFrame = std::sync::Arc<dyn Fn(&Path, u32, UiState) -> AppResult<catplay_carplay::video::EncodedVideoFrame> + Send + Sync>;
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum DisplaySource {
-    #[default]
-    None,
-    Ui,
-    Phone,
-}
-#[derive(Default)]
-pub(crate) struct VideoSource {
-    pub owner: Option<u64>,
-    // Initial SETUP selects the receiver before RECORD selects the input owner.
-    pub receiver: Option<u64>,
-    pub stream: Option<u64>,
-    pub last_phone_idr: Option<std::time::Instant>,
-    pub displaying: DisplaySource,
-    pub ui_touches: u32,
-}
-impl VideoSource {
-    pub fn phone_ready(&self) -> bool {
-        self.last_phone_idr.is_some()
-    }
-    pub fn screen_open(&self) -> bool {
-        self.stream.is_some()
-    }
-}
 
 #[derive(Clone)]
 struct Rendered {
@@ -75,10 +46,10 @@ fn render(renderer: &RenderFrame, cache: &Path, fps: u32, state: UiState) -> App
     let config = frame.config.ok_or("CatPlay UI keyframe has no SPS/PPS")?;
     let mut parameters = ParameterSets::default();
     parameters.configure(Bytes::copy_from_slice(&config.avcc.sps_pps))?;
-    let bytes = parameters
+    let (bytes, idr) = parameters
         .prepare(frame.data.freeze())?
         .ok_or("CatPlay UI encoder returned no picture")?;
-    if !is_idr(&bytes)? {
+    if !idr {
         return Err("CatPlay UI encoder returned a non-IDR picture".into());
     }
     Ok(bytes)

@@ -354,6 +354,7 @@ dependencies = [
  "lycarplay_config",
  "lycarplay_web",
  "macaddr",
+ "openlife-hu",
  "openlife-md",
  "openlife-profiles",
  "openlife-tcp",
@@ -362,6 +363,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "socket2",
  "tokio",
  "tracing",
 ]
@@ -2269,6 +2271,18 @@ dependencies = [
  "cc",
  "nasm-rs",
  "walkdir",
+]
+
+[[package]]
+name = "openlife-hu"
+version = "0.1.0"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=f9adb254b75cbe87901c054631650f704a603506#f9adb254b75cbe87901c054631650f704a603506"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "openlife-proto",
+ "rand 0.8.8",
+ "tokio",
 ]
 
 [[package]]

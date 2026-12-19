@@ -13,16 +13,6 @@ pub(crate) struct ParameterSets {
     pps: Bytes,
 }
 
-pub(crate) fn is_idr(bytes: &Bytes) -> RtspResult<bool> {
-    for nal in AnnexBIter::annexb(bytes) {
-        let nal = nal.map_err(|_| RtspError::ProtocolViolation("invalid H264 Annex-B AU"))?;
-        if nal.data_size != 0 && bytes[nal.prefix_start + nal.prefix_len] & 31 == 5 {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 impl ParameterSets {
     pub fn configure(&mut self, headers: Bytes) -> RtspResult<()> {
         *self = Self::default();
@@ -61,7 +51,7 @@ impl ParameterSets {
         Ok((vcl, idr, sps, pps))
     }
 
-    pub fn prepare(&mut self, bytes: Bytes) -> RtspResult<Option<Bytes>> {
+    pub fn prepare(&mut self, bytes: Bytes) -> RtspResult<Option<(Bytes, bool)>> {
         // TX checks the final payload size after any SPS/PPS prefix and recovers
         // by dropping the frame, rather than terminating the screen session.
         let (vcl, idr, has_sps, has_pps) = self.scan(&bytes)?;
@@ -69,7 +59,7 @@ impl ParameterSets {
             return Ok(None);
         }
         if !idr || (has_sps && has_pps) {
-            return Ok(Some(bytes));
+            return Ok(Some((bytes, idr)));
         }
         if self.sps.is_empty() || self.pps.is_empty() {
             return Err(RtspError::ProtocolViolation("H264 IDR lacks cached SPS/PPS"));
@@ -83,10 +73,10 @@ impl ParameterSets {
         joined.extend_from_slice(sps);
         joined.extend_from_slice(pps);
         joined.extend_from_slice(&bytes);
-        Ok(Some(joined.freeze()))
+        Ok(Some((joined.freeze(), idr)))
     }
 }
 
 #[cfg(test)]
-#[path = "../../tests/carlife_video.rs"]
+#[path = "../tests/carlife_video.rs"]
 mod tests;

@@ -263,10 +263,11 @@ fn reset_defaults_preserves_pairings_unless_explicitly_erased() {
     config.ssid = "Changed-SSID".into();
     config.playback.media_start_ms = 10;
     config.save(&path, false).unwrap();
-    for name in ["homekit_rx_db.bin", "homekit_tx_db.bin", "unrelated.txt"] {
+    for name in ["homekit_rx_db.bin", "homekit_tx_db.bin", "projection-source", "unrelated.txt"] {
         crate::storage::atomic_write_if_changed(&persist.join(name), b"fixture", false).unwrap();
     }
     Config::restore_defaults(&path, false, false).unwrap();
+    assert!(!persist.join("projection-source").exists());
     let reset = Config::load(&path, false).unwrap();
     assert_eq!(reset.persist_dir, persist);
     assert_eq!(reset.ssid, Config::default().ssid);

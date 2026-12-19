@@ -8,7 +8,7 @@
 
 本分支基于上游 [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb)，保留了编译期选择输出协议的能力（`output-carplay` / `output-carlife` 互斥，当前仅实机验证了 CarLife 路径），并重点完成了两项工作：
 1. 适配 **LY2872** 公版主板（全志 V851S + RTL8733BS + 64 MiB 内存 + 16 MiB SPI NOR），提供 Yocto 固件构建层与内置网页控制台（设备管理、参数配置与诊断日志导出）。
-2. 结合 Rust CarLife 协议库 **[OpenLife (`openlife-rs`)](https://github.com/kuailezhiyuan/openlife-rs)**，在 `Carlife/app` 中实现了 **CarPlay 转 CarLife（P2L）**（见 [CarLife 应用指南](Carlife/README.zh-CN.md)），让仅支持有线 CarLife 的车机也能使用无线 CarPlay。
+2. [P2L](Carlife/README.zh-CN.md) 通过 [OpenLife](https://github.com/kuailezhiyuan/openlife-rs) 向车机提供一路有线百度 CarLife 输出。用户可在网页控制台切换 iPhone 无线 CarPlay 和安卓无线 CarLife。安卓输入目前仅通过模拟测试，仍需实机验证。
 
 ## 为什么重写这套固件？
 
@@ -20,14 +20,15 @@
 
 这个项目的思路很直接：**保留廉价现成的公版硬件，彻底替换低效的原厂软件栈**。整条链路由 Rust 编写且完全开源：
 * **无线 CarPlay 侧（CatPlay）**：沿用 CatPlay 无线接收端接管蓝牙、MFi、HomeKit、iAP2、AirPlay 与 RTP 会话。
-* **P2L 桥接层（`Carlife/app`）**：向 iPhone 声明 1280×720 分辨率并直接透传 H.264 视频流不做二次重编码（同时按需为关键帧补齐 SPS/PPS，仅本地连接画面使用 `x264` 渲染）；音频单次解码 AAC/Opus 后转换为 CarLife PCM 帧并统一仲裁通话、Siri、提示音与麦克风；将车机触控、媒体按键与旋钮转换为 CarPlay HID 报告，并桥接导航指引（HUD）与媒体元数据。
+* **CarPlay 转换（`Carlife/app`）**：向 iPhone 声明 1280×720 分辨率并直接透传 H.264 视频流不做二次重编码（同时按需为关键帧补齐 SPS/PPS，仅本地连接画面使用 `x264` 渲染）；音频单次解码 AAC/Opus 后转换为 CarLife PCM 帧并统一仲裁通话、Siri、提示音与麦克风；将车机触控、媒体按键与旋钮转换为 CarPlay HID 报告，并桥接导航指引（HUD）与媒体元数据。
+* **无线 CarLife 输入**通过 `openlife-hu` 连接用户确认的安卓手机，直接转发 H.264 和 CarLife 音频，并向手机回传触控和按键。
 * **有线 CarLife 侧（OpenLife）**：接管 CarLife 协议会话、传输与车型差异化适配。
 
 ## 关于 OpenLife
 
-[OpenLife (`openlife-rs`)](https://github.com/kuailezhiyuan/openlife-rs) 是一个非官方开源的 Rust CarLife 协议库（与百度无关联，衍生自 [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl)，采用 `GPL-3.0-or-later` 协议），本身不耦合 CarPlay 逻辑，采用多 crate 分层设计（`openlife-proto` / `openlife-md` / `openlife-profiles` / `openlife-usb` / `openlife-tcp`，并预留 `openlife-hu`）：
+[OpenLife (`openlife-rs`)](https://github.com/kuailezhiyuan/openlife-rs) 是一个非官方开源的 Rust CarLife 协议库（与百度无关联，衍生自 [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl)，采用 `GPL-3.0-or-later` 协议），本身不耦合 CarPlay 逻辑，采用多 crate 分层设计（`openlife-proto` / `openlife-md` / `openlife-profiles` / `openlife-usb` / `openlife-tcp` / `openlife-hu`）：
 
-* **多后端传输**：支持 Linux FunctionFS、Linux `/dev/usb_accessory`（USB AOA）、7 端口 TCP（方便电脑端模拟车机联调）及通用双工字节流；本分支的 P2L 应用使用 `/dev/usb_accessory` 与 TCP 两种模式。
+* **多后端传输**：支持 Linux FunctionFS、Linux `/dev/usb_accessory`（USB AOA）、7 端口 TCP（方便电脑端模拟车机联调）及通用双工字节流；P2L 通过 TCP 连接安卓手机，使用 `/dev/usb_accessory` 连接车机，也可监听 TCP 供模拟车机测试。
 * **完整 MD 协议栈**：处理 CarLife 握手与鉴权（v2 MD5 challenge 与可选 RSA 签名）、协议心跳，以及控制信令、视频、媒体（MEDIA）、导航播报（TTS）、麦克风（VR）、触控/按键输入、订阅与车辆数据通道。
 * **可解耦的车型配置（`openlife-profiles`）**：按车机上报的渠道号选择独立配置，将固定分辨率、暂停保活、前台恢复、帧大小与视频队列/IDR 恢复策略、媒体缓冲过期、重复触控过滤、Siri 半双工切换、仪表 HUD 节流与道路名格式等车机怪癖与核心状态机解耦，便于按具体车型精细调校。
 
@@ -54,6 +55,6 @@
 ## 致谢
 
 * CatPlay 与 Carplay2Air 由 [catplay-labs 及贡献者](https://github.com/catplay-labs/catplay) 开发（本分支基于 `f348f3d`）。
-* P2L 依赖的 [OpenLife](https://github.com/kuailezhiyuan/openlife-rs)（当前锁定 `cc07843`）衍生自 [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl)。
+* P2L 依赖的 [OpenLife](https://github.com/kuailezhiyuan/openlife-rs)（当前锁定 `f9adb25`）衍生自 [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl)。
 * 各组件来源与许可证详见 [来源与署名](Carlife/README.zh-CN.md#来源与署名)。
 * Based on [LIVI](https://github.com/f-io/LIVI) by Lasse Heitgres.

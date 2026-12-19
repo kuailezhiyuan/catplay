@@ -9,7 +9,8 @@ fn aud_and_sei_before_idr_still_receive_original_parameter_sets() {
     let mut sets = ParameterSets::default();
     sets.configure(headers()).unwrap();
     let au = Bytes::from_static(&[0, 0, 0, 1, 9, 0xf0, 0, 0, 0, 1, 6, 5, 0, 0, 0, 1, 0x65, 0x88]);
-    let output = sets.prepare(au.clone()).unwrap().unwrap();
+    let (output, idr) = sets.prepare(au.clone()).unwrap().unwrap();
+    assert!(idr);
     assert_eq!(&output[..headers().len()], headers());
     assert_eq!(&output[headers().len()..], au);
 }
@@ -20,10 +21,13 @@ fn full_inband_parameters_and_normal_slices_are_not_copied_or_duplicated() {
     bytes.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88]);
     let au = Bytes::from(bytes);
     let mut sets = ParameterSets::default();
-    let prepared = sets.prepare(au.clone()).unwrap().unwrap();
+    let (prepared, idr) = sets.prepare(au.clone()).unwrap().unwrap();
+    assert!(idr);
     assert_eq!(prepared.as_ptr(), au.as_ptr());
     let p = Bytes::from_static(&[0, 0, 0, 1, 0x41, 0x9a]);
-    assert_eq!(sets.prepare(p.clone()).unwrap().unwrap().as_ptr(), p.as_ptr());
+    let (prepared, idr) = sets.prepare(p.clone()).unwrap().unwrap();
+    assert!(!idr);
+    assert_eq!(prepared.as_ptr(), p.as_ptr());
 }
 
 #[test]
@@ -33,7 +37,8 @@ fn newer_inband_parameters_replace_the_cached_configuration() {
     let updated = Bytes::from_static(&[0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0, 0, 0, 1, 0x68, 0xe9]);
     assert!(sets.prepare(updated.clone()).unwrap().is_none());
     let idr = Bytes::from_static(&[0, 0, 0, 1, 0x65, 0x88]);
-    let output = sets.prepare(idr).unwrap().unwrap();
+    let (output, is_idr) = sets.prepare(idr).unwrap().unwrap();
+    assert!(is_idr);
     assert_eq!(&output[..updated.len()], updated);
 }
 

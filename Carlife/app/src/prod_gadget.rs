@@ -128,6 +128,15 @@ pub async fn run(
     });
     diagnostics.set_status("configuration", serde_json::json!({"network_requires_system_apply": desired.network_requires_system_apply(&config),"requires_restart":false,"applied_network":{"ssid":config.ssid,"iface":config.iface,"wifi_channel":config.wifi_channel},"network_source":"system-provided c2a Wi-Fi snapshot","live_fields":["telephony_mode"]}));
     let link = CarManager::with_renderer((*config).clone(), renderer);
+    let paired = !homekit.paired_ids().is_empty()
+        || config
+            .persist_dir
+            .join("catplay_last_connect.txt")
+            .try_exists()?;
+    let preferences = link.install_sources(paired)?;
+    let store = Arc::new(crate::sources::Preferences::new(&link));
+    let discovery = link.discover();
+    tokio::pin!(discovery);
     let shared = AirPlayServerShared::new();
     let control = link.control(monitor.clone());
     let mut receiver = CarPlayWirelessGadget::new(
@@ -166,6 +175,15 @@ pub async fn run(
         ram_only: false,
         diagnostics,
         erase_pairings,
+        reset_source: {
+            let link = link.clone();
+            let store = store.clone();
+            Arc::new(move |erase| store.reset(&link, erase))
+        },
+        select_source: {
+            let link = link.clone();
+            Arc::new(move |request| link.choose(request))
+        },
         hu_sample: {
             let link = link.clone();
             Arc::new(move || link.hu_sample())
@@ -210,7 +228,7 @@ pub async fn run(
                     }
                     _ = tick.tick() => {
                         if ingress_paused { continue; }
-                        receiver.child_mut().set_invites_blocked(!link.ready());
+                        receiver.child_mut().set_projection_blocked(!link.invites());
                         if let Err(error) = receiver.reconcile().await {
                             monitor.error("reconcile official CarPlay wireless ingress", &error);
                         }
@@ -249,8 +267,10 @@ pub async fn run(
     let mut web_done = false;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|error| format!("listen for application SIGTERM: {error:?}"))?;
+    let save = tokio::spawn(store.run(preferences));
     let outcome: AppResult<()> = loop {
         tokio::select! {
+            () = &mut discovery => break Err("CarLife discovery stopped".into()),
             result = &mut carlife => { carlife_done = true; break result; }
             result = &mut web => { web_done = true; break result.and_then(|_| Err("CarLife Web server stopped unexpectedly".into())); }
             result = tokio::signal::ctrl_c() => { break result.map_err(Into::into); }
@@ -261,21 +281,25 @@ pub async fn run(
         }
     };
     shutdown.send_replace(true);
-    if !ingress_done {
-        if let Err(error) = ingress.await {
-            monitor.error("stop official CarPlay wireless ingress", &error);
+    tokio::join!(
+        async {
+            if !ingress_done && let Err(error) = ingress.await {
+                monitor.error("stop official CarPlay wireless ingress", &error);
+            }
+        },
+        async {
+            if !carlife_done && let Err(error) = carlife.await {
+                monitor.error("stop CarLife transport", &error);
+            }
+        },
+        async {
+            if !web_done && let Err(error) = web.await {
+                monitor.error("stop CarLife Web server", &error);
+            }
         }
-    }
-    if !carlife_done {
-        if let Err(error) = carlife.await {
-            monitor.error("stop CarLife transport", &error);
-        }
-    }
-    if !web_done {
-        if let Err(error) = web.await {
-            monitor.error("stop CarLife Web server", &error);
-        }
-    }
+    );
+    link.close_sources();
+    save.await??;
     outcome
 }
 

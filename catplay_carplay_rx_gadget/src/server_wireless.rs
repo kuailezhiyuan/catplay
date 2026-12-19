@@ -20,6 +20,13 @@ use macaddr::MacAddr6;
 
 use crate::{CarPlayServerSession, CarPlaySessionIdentity};
 
+#[derive(PartialEq, Eq)]
+enum Paging {
+    Normal,
+    Blocked,
+    Resume,
+}
+
 /// CarPlay HeadUnit (Wireless)
 pub struct CarPlayWirelessGadget<T: AirPlayReceiverSink> {
     // AirPlay server
@@ -48,6 +55,7 @@ pub struct CarPlayWirelessGadget<T: AirPlayReceiverSink> {
     sink: Arc<dyn Fn() -> T + Send + Sync + 'static>,
 
     invites_blocked: bool,
+    paging: Paging,
     last_mac: Option<MacAddr6>,
 
     // BT "last-connect" cache file
@@ -96,6 +104,7 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
                 shared,
                 sink: Arc::new(sink),
                 invites_blocked: false,
+                paging: Paging::Normal,
                 last_mac: None,
                 bt_last_connect_cache_file: bt_last_connect_cache_file.map(|p| p.into()),
                 bt_last_connect_cache_loaded: false,
@@ -268,6 +277,20 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
 
     pub fn set_invites_blocked(&mut self, blocked: bool) {
         self.invites_blocked = blocked;
+    }
+
+    /// Suspend cached Bluetooth paging as well as AirPlay invitations.
+    pub fn set_projection_blocked(&mut self, blocked: bool) {
+        self.set_invites_blocked(blocked);
+        if blocked && self.paging != Paging::Blocked {
+            self.paging = Paging::Blocked;
+            self.last_bt_peer_task.take();
+            if let Some(server) = self.server.as_mut() {
+                server.stop_inviting();
+            }
+        } else if !blocked && self.paging == Paging::Blocked {
+            self.paging = Paging::Resume;
+        }
     }
 }
 
@@ -493,6 +516,9 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                 }
             }
             LocalState::StartingLastConnect { hci, peer_mac, .. } => {
+                if self.paging == Paging::Blocked {
+                    return LocalState::Passive.into();
+                }
                 if self.last_bt_peer_task.is_none() {
                     let hci = hci.clone();
                     let peer_mac = *peer_mac;
@@ -552,7 +578,9 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                     return LocalError::UnexpectedState.into();
                 };
 
-                server.start_inviting();
+                if self.paging != Paging::Blocked {
+                    server.start_inviting();
+                }
 
                 match self.invites_blocked {
                     true => LocalState::Passive.into(),
@@ -572,7 +600,12 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
 
                 // The session just ended (e.g. the phone's Wi-Fi went away). The phone dropped its Bluetooth
                 // link when the session started, so nothing brings it back unless we page it again.
-                if _status == &LocalState::Receiving
+                let resume = self.paging == Paging::Resume;
+                if resume {
+                    self.paging = Paging::Normal;
+                }
+                if self.paging != Paging::Blocked
+                    && (_status == &LocalState::Receiving || resume)
                     && self.find_active_session().is_none()
                     && let Some(mac) = self.last_mac
                     && let Some(peer_mac) = self.get_bt_last_connect().or(self.last_bt_peer)

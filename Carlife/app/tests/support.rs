@@ -39,8 +39,12 @@ pub(crate) fn renderer() -> crate::connection_ui::RenderFrame {
 }
 
 pub(crate) async fn channels() -> Vec<TcpStream> {
+    channels_at(std::net::Ipv4Addr::LOCALHOST).await
+}
+
+async fn channels_at(ip: std::net::Ipv4Addr) -> Vec<TcpStream> {
     let mut sockets = Vec::new();
-    for addr in openlife_tcp::default_addresses("127.0.0.1".parse().unwrap()) {
+    for addr in openlife_tcp::default_addresses(ip.into()) {
         let socket = timeout(Duration::from_secs(3), async {
             loop {
                 match TcpStream::connect(addr).await {
@@ -66,6 +70,10 @@ pub(crate) struct TestHu(Vec<TcpStream>);
 impl TestHu {
     pub(crate) async fn connect() -> Self {
         Self(channels().await)
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn connect_at(ip: std::net::Ipv4Addr) -> Self {
+        Self(channels_at(ip).await)
     }
     pub(crate) async fn send(&mut self, service: u32, body: &[u8]) {
         let channel = service >> 16;

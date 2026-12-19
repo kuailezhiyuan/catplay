@@ -19,14 +19,14 @@ async fn send(socket: &mut TcpStream, service: u32, body: &[u8]) {
         .unwrap();
 }
 
-async fn wait_until(check: impl Fn() -> bool) {
+async fn wait_until(transition: &str, diagnostics: &Diagnostics, check: impl Fn() -> bool) {
     timeout(Duration::from_secs(2), async {
         while !check() {
             sleep(Duration::from_millis(5)).await;
         }
     })
     .await
-    .expect("CarLife state transition");
+    .unwrap_or_else(|error| panic!("waiting for {transition}: {error}. HU log: {}", diagnostics.status()["log_tail"]));
 }
 
 #[tokio::test]
@@ -54,6 +54,8 @@ async fn bad_frame_eof_and_recording_disconnect_leave_one_service_ready_for_anot
         ram_only: true,
         diagnostics: diagnostics.clone(),
         erase_pairings: Arc::new(|| unreachable!()),
+        reset_source: Arc::new(|_| Ok(())),
+        select_source: Arc::new(|_| unreachable!()),
         hu_sample: Arc::new(|| None),
         actions: actions.clone(),
     });
@@ -66,7 +68,7 @@ async fn bad_frame_eof_and_recording_disconnect_leave_one_service_ready_for_anot
     });
     let mut broken = channels().await;
     broken[0].write_all(&[0; 8]).await.unwrap();
-    wait_until(|| {
+    wait_until("invalid CMD frame rejection", &diagnostics, || {
         diagnostics.status()["log_tail"]
             .as_str()
             .unwrap()
@@ -99,7 +101,10 @@ async fn bad_frame_eof_and_recording_disconnect_leave_one_service_ready_for_anot
         }
         send(&mut hu[0], id::HU_VIDEO_ENCODER_INIT, &[8, 128, 10, 16, 208, 5, 24, 30]).await;
         send(&mut hu[0], id::HU_VIDEO_ENCODER_START, &[]).await;
-        wait_until(|| link.ready() && link.0.video_enabled.load(Ordering::Acquire)).await;
+        wait_until("video start", &diagnostics, || {
+            link.ready() && link.0.video_enabled.load(Ordering::Acquire)
+        })
+        .await;
         assert_eq!(
             link.hu_sample().unwrap()["frames"]
                 .as_array()
@@ -118,13 +123,13 @@ async fn bad_frame_eof_and_recording_disconnect_leave_one_service_ready_for_anot
             .send(DiagnosticAction::RecordCh5 { reply })
             .await
             .unwrap();
-        wait_until(|| link.microphone_active()).await;
+        wait_until("recording", &diagnostics, || link.microphone_active()).await;
         if round == 1 {
             hu[0].write_all(&[0; 8]).await.unwrap();
         } else {
             drop(hu);
         }
-        wait_until(|| !link.ready()).await;
+        wait_until("disconnect", &diagnostics, || !link.ready()).await;
         assert!(
             timeout(Duration::from_secs(1), result)
                 .await

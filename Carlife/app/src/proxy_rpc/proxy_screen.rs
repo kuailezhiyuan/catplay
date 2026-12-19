@@ -14,7 +14,7 @@ pub struct Screen {
     stream: u64,
     link: CarManager,
     monitor: Monitor,
-    headers: crate::proxy_rpc::avc::ParameterSets,
+    headers: crate::avc::ParameterSets,
 }
 impl Screen {
     pub fn new(link: CarManager, monitor: Monitor, owner: u64) -> Self {
@@ -53,8 +53,7 @@ impl ScreenReceiverSink for Screen {
             .0
             .saturating_duration_since(self.link.start())
             .as_millis() as u32;
-        if let Some(bytes) = self.headers.prepare(frame.data.freeze())? {
-            let idr = crate::proxy_rpc::avc::is_idr(&bytes)?;
+        if let Some((bytes, idr)) = self.headers.prepare(frame.data.freeze())? {
             self.link
                 .phone_video(self.owner, self.stream, bytes, timestamp, idr);
         }

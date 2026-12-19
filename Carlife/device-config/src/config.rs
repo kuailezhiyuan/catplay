@@ -278,13 +278,20 @@ impl Config {
         defaults.save(path, ram_only)?;
         if erase_pairings {
             defaults.erase_pairing_files(ram_only)?;
+        } else {
+            crate::storage::remove_if_exists(&defaults.persist_dir.join("projection-source"), ram_only)?;
         }
         Ok(())
     }
 
     /// Delete pairing files after the ingress owner has stopped all live writers.
     pub fn erase_pairing_files(&self, ram_only: bool) -> AppResult<()> {
-        for name in ["homekit_rx_db.bin", "homekit_tx_db.bin", "catplay_last_connect.txt"] {
+        for name in [
+            "homekit_rx_db.bin",
+            "homekit_tx_db.bin",
+            "catplay_last_connect.txt",
+            "projection-source",
+        ] {
             crate::storage::remove_if_exists(&self.persist_dir.join(name), ram_only)?;
         }
         Ok(())
