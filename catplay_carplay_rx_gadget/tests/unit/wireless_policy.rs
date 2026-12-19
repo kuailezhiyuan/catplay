@@ -86,3 +86,38 @@ async fn pairing_reset_stops_cached_reconnect_owner_even_when_reconciled_without
         assert!(!file.exists());
     }
 }
+
+#[tokio::test]
+async fn projection_block_cancels_paging_and_prevents_pending_reconnect() {
+    let mut receiver = gadget(None);
+    let gadget = receiver.child_mut();
+    let mac = MacAddr6::new(1, 2, 3, 4, 5, 6);
+    gadget.last_bt_peer = Some(mac);
+    let task = spawn(std::future::pending::<()>());
+    let abort = task.abort_handle();
+    gadget.last_bt_peer_task = Some(task);
+    gadget.set_invites_blocked(true);
+    assert!(
+        gadget.last_bt_peer_task.is_some(),
+        "ordinary CarPlay invite policy is independent of paging"
+    );
+    gadget.set_projection_blocked(true);
+    tokio::task::yield_now().await;
+    assert!(abort.is_finished());
+    let next = gadget
+        .render(
+            Ok(LocalState::StartingLastConnect {
+                hci: "hci0".into(),
+                mac,
+                peer_mac: mac,
+            }),
+            Instant::now(),
+        )
+        .await;
+    assert_eq!(next, Ok(LocalState::Passive));
+    assert!(gadget.last_bt_peer_task.is_none());
+    assert_eq!(gadget.last_bt_peer, Some(mac));
+    gadget.set_projection_blocked(false);
+    assert!(gadget.paging == Paging::Resume);
+    assert!(!gadget.invites_blocked);
+}

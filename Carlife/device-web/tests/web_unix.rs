@@ -34,6 +34,8 @@ fn state(directory: &Directory) -> Arc<WebState> {
         config_path: directory.0.join("config.toml"),
         ram_only: false,
         diagnostics: Diagnostics::new(),
+        reset_source: Arc::new(|_| Ok(())),
+        select_source: Arc::new(|_| unreachable!()),
         hu_sample: Arc::new(|| None),
         erase_pairings: Arc::new(|| Box::pin(async { Ok(0) })),
         actions,

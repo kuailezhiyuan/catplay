@@ -1,6 +1,5 @@
 use super::*;
 use crate::diagnostics::Diagnostics;
-use crate::proxy_rpc::car_to_iphone::Event;
 use catplay_carplay::{
     carplay_rx::sink::{AirPlayReceiverHandleImpl, AirPlaySessionGuard},
     clock::TimingClient,
@@ -8,6 +7,7 @@ use catplay_carplay::{
     rtsp_frame::{HttpStatus, RtspDrain, RtspQueue, RtspResponse},
 };
 use catplay_util::mpsc as q;
+use openlife_md::PanelInput;
 use openlife_md::{Command as PanelCommand, Contact, TouchPhase as Phase};
 
 struct Phone {
@@ -72,8 +72,8 @@ fn show(link: &CarManager, owner: u64) {
     assert_eq!(link.ui_state(), UiState::Hidden);
 }
 
-fn touch(phase: Phase, x: u16) -> Event {
-    Event::Touch(vec![Contact { id: 0, x, y: 100, phase }])
+fn touch(link: &CarManager, shared: &AirPlayServerShared, phase: Phase, x: u16) {
+    link.route_touch(shared, &mut link.video_source(), &[Contact { id: 0, x, y: 100, phase }]);
 }
 
 #[tokio::test]
@@ -83,9 +83,9 @@ async fn connected_screen_without_accepted_idr_does_not_route_phone_input() {
     link.record_phone(1);
     link.phone_screen_started(1, 1);
     assert_eq!(link.ui_state(), UiState::Hidden);
-    link.route_input(&shared, touch(Phase::Down, 10));
-    link.route_input(&shared, Event::Key { code: PanelCommand::Next });
-    link.route_input(&shared, Event::VoiceKey { active: true });
+    touch(&link, &shared, Phase::Down, 10);
+    link.route_input(&shared, PanelInput::Command(PanelCommand::Next));
+    link.route_input(&shared, PanelInput::VoiceKey(true));
     for _ in 0..10 {
         tokio::task::yield_now().await;
     }
@@ -99,11 +99,11 @@ async fn connected_screen_without_accepted_idr_does_not_route_phone_input() {
 async fn connection_page_touch_gesture_does_not_cross_to_phone() {
     let (link, shared, worker) = setup();
     let (mut phone, _guard) = Phone::lock(&shared);
-    link.route_input(&shared, touch(Phase::Down, 10));
+    touch(&link, &shared, Phase::Down, 10);
     show(&link, 1);
-    link.route_input(&shared, touch(Phase::Move, 20));
-    link.route_input(&shared, touch(Phase::Up, 30));
-    link.route_input(&shared, touch(Phase::Down, 40));
+    touch(&link, &shared, Phase::Move, 20);
+    touch(&link, &shared, Phase::Up, 30);
+    touch(&link, &shared, Phase::Down, 40);
     assert_eq!(&phone.report().await[..3], &[0, 1, 40]);
     worker.abort();
 }
@@ -113,13 +113,13 @@ async fn stalled_swipe_preserves_last_move_release_and_key_pair() {
     let (link, shared, worker) = setup();
     let (mut phone, _guard) = Phone::lock(&shared);
     show(&link, 1);
-    link.route_input(&shared, touch(Phase::Down, 10));
+    touch(&link, &shared, Phase::Down, 10);
     assert_eq!(&phone.report().await[..3], &[0, 1, 10]);
     for x in 11..=200 {
-        link.route_input(&shared, touch(Phase::Move, x));
+        touch(&link, &shared, Phase::Move, x);
     }
-    link.route_input(&shared, touch(Phase::Up, 201));
-    link.route_input(&shared, Event::Key { code: PanelCommand::Prev });
+    touch(&link, &shared, Phase::Up, 201);
+    link.route_input(&shared, PanelInput::Command(PanelCommand::Prev));
     assert_eq!(phone.events.size(), 1);
     phone.ok();
     assert_eq!(&phone.report().await[..3], &[0, 1, 200]);
@@ -137,13 +137,13 @@ async fn full_edge_queue_releases_already_sent_touch_and_recovers() {
     let (link, shared, worker) = setup();
     let (mut phone, _guard) = Phone::lock(&shared);
     show(&link, 1);
-    link.route_input(&shared, touch(Phase::Down, 8));
+    touch(&link, &shared, Phase::Down, 8);
     assert_eq!(&phone.report().await[..3], &[0, 1, 8]);
     for _ in 0..32 {
-        link.route_input(&shared, Event::Key { code: PanelCommand::Next });
+        link.route_input(&shared, PanelInput::Command(PanelCommand::Next));
     }
-    link.route_input(&shared, touch(Phase::Up, 15));
-    link.route_input(&shared, touch(Phase::Down, 44));
+    touch(&link, &shared, Phase::Up, 15);
+    touch(&link, &shared, Phase::Down, 44);
     phone.ok();
     assert_eq!(&phone.report().await[..3], &[0, 0, 8]);
     phone.ok();
@@ -157,9 +157,9 @@ async fn screen_stop_and_replacement_interrupt_wait_and_require_new_down() {
         let (link, shared, worker) = setup();
         let (mut old, guard) = Phone::lock(&shared);
         show(&link, 1);
-        link.route_input(&shared, touch(Phase::Down, 10));
+        touch(&link, &shared, Phase::Down, 10);
         assert_eq!(old.report().await[1], 1);
-        link.route_input(&shared, Event::Key { code: PanelCommand::Next });
+        link.route_input(&shared, PanelInput::Command(PanelCommand::Next));
         if stop_screen {
             link.phone_screen_stopped(1, 1);
         } else {
@@ -174,14 +174,14 @@ async fn screen_stop_and_replacement_interrupt_wait_and_require_new_down() {
             Phone::lock(&shared)
         };
         show(&link, if stop_screen { 1 } else { 2 });
-        link.route_input(&shared, touch(Phase::Move, 20));
-        link.route_input(&shared, touch(Phase::Up, 30));
-        link.route_input(&shared, touch(Phase::Down, 40));
+        touch(&link, &shared, Phase::Move, 20);
+        touch(&link, &shared, Phase::Up, 30);
+        touch(&link, &shared, Phase::Down, 40);
         assert_eq!(&next.report().await[..3], &[0, 1, 40]);
         if !stop_screen {
             assert!(!link.release_phone(1));
             link.phone_screen_stopped(1, 1);
-            link.route_input(&shared, touch(Phase::Move, 41));
+            touch(&link, &shared, Phase::Move, 41);
             next.ok();
             assert_eq!(&next.report().await[..3], &[0, 1, 41]);
         }
@@ -201,9 +201,9 @@ async fn interrupted_key_releases_only_on_original_phone() {
         link.route_input(
             &shared,
             if voice {
-                Event::VoiceKey { active: true }
+                PanelInput::VoiceKey(true)
             } else {
-                Event::Key { code: PanelCommand::Next }
+                PanelInput::Command(PanelCommand::Next)
             },
         );
         if voice {
@@ -217,8 +217,8 @@ async fn interrupted_key_releases_only_on_original_phone() {
         drop(guard);
         let (mut next, _lock) = Phone::lock(&shared);
         show(&link, 2);
-        link.route_input(&shared, Event::VoiceKey { active: false });
-        link.route_input(&shared, Event::Key { code: PanelCommand::Prev });
+        link.route_input(&shared, PanelInput::VoiceKey(false));
+        link.route_input(&shared, PanelInput::Command(PanelCommand::Prev));
         if voice {
             assert!(matches!(old.read().await, Command::RequestSiri(cmd) if cmd.siri_action == SiriAction::ButtonUp));
             assert!(
@@ -241,10 +241,10 @@ async fn key_release_survives_negative_reply_and_edge_overload() {
     let (link, shared, worker) = setup();
     let (mut phone, _guard) = Phone::lock(&shared);
     show(&link, 1);
-    link.route_input(&shared, Event::Key { code: PanelCommand::Prev });
+    link.route_input(&shared, PanelInput::Command(PanelCommand::Prev));
     assert_eq!(phone.report().await, [5]);
     for _ in 0..33 {
-        link.route_input(&shared, Event::Key { code: PanelCommand::Next });
+        link.route_input(&shared, PanelInput::Command(PanelCommand::Next));
     }
     phone
         .drain
@@ -263,13 +263,13 @@ async fn paused_display_suppresses_touches_but_keeps_steering_wheel_keys() {
     let (mut phone, _guard) = Phone::lock(&shared);
     show(&link, 1);
     link.0.video_enabled.store(false, Ordering::Release);
-    link.route_input(&shared, touch(Phase::Down, 8));
-    link.route_input(&shared, Event::Key { code: PanelCommand::Next });
+    touch(&link, &shared, Phase::Down, 8);
+    link.route_input(&shared, PanelInput::Command(PanelCommand::Next));
     assert_eq!(phone.report().await, [4]);
     phone.ok();
     assert_eq!(phone.report().await, [0]);
     phone.ok();
-    link.route_input(&shared, Event::VoiceKey { active: true });
+    link.route_input(&shared, PanelInput::VoiceKey(true));
     assert!(matches!(phone.read().await, Command::RequestSiri(cmd) if cmd.siri_action == SiriAction::ButtonDown));
     worker.abort();
 }
@@ -409,11 +409,11 @@ async fn voice_key_with_or_without_release_sends_one_siri_pair() {
     let (mut phone, _guard) = Phone::lock(&shared);
     show(&link, 1);
     for release in [true, false] {
-        link.route_input(&shared, Event::VoiceKey { active: true });
+        link.route_input(&shared, PanelInput::VoiceKey(true));
         if release {
-            link.route_input(&shared, Event::VoiceKey { active: false });
+            link.route_input(&shared, PanelInput::VoiceKey(false));
         }
-        link.route_input(&shared, Event::Key { code: PanelCommand::Next });
+        link.route_input(&shared, PanelInput::Command(PanelCommand::Next));
         for action in [SiriAction::ButtonDown, SiriAction::ButtonUp] {
             assert!(matches!(phone.read().await, Command::RequestSiri(cmd) if cmd.siri_action==action));
             phone.ok();

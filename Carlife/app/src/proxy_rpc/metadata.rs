@@ -237,6 +237,17 @@ impl CarManager {
         }
     }
 
+    // A full host command FIFO can leave SourceChanged pending at handoff.
+    // Drain that withdrawal before Native prevents ordinary navigation writes.
+    pub(crate) fn metadata_released(&self) -> bool {
+        let mut state = self.metadata_state();
+        state.flush_navigation(self);
+        state
+            .navigation
+            .as_ref()
+            .is_none_or(|nav| nav.pending.iter().all(Option::is_none))
+    }
+
     pub(crate) fn restore_metadata(&self) {
         let mut state = self.metadata_state();
         state.drop_navigation(self, "session_replaced");

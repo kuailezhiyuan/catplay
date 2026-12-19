@@ -8,7 +8,7 @@ English · [简体中文](README.zh-CN.md)
 
 This fork builds on upstream [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb). It keeps compile-time output selection (`output-carplay` and `output-carlife` are mutually exclusive; only the CarLife output has been verified on hardware in this fork) and focuses on two additions:
 1. Porting to the **LY2872** reference board (Allwinner V851S + RTL8733BS + 64 MiB RAM + 16 MiB SPI NOR), complete with a Yocto firmware layer and a built-in web console for device management, configuration, and diagnostic log export.
-2. Implementing **CarPlay-to-CarLife (P2L)** in `Carlife/app` on top of the Rust CarLife library **[OpenLife (`openlife-rs`)](https://github.com/kuailezhiyuan/openlife-rs)** (see the [CarLife application guide](Carlife/README.md)), enabling wireless CarPlay on head units that only support wired Baidu CarLife.
+2. [P2L](Carlife/README.md) uses [OpenLife](https://github.com/kuailezhiyuan/openlife-rs) to drive one wired Baidu CarLife connection to the car. The web console switches between wireless CarPlay on iPhone and wireless CarLife on Android. The Android input has passed simulated tests and still needs hardware validation.
 
 ## Why Rewrite This Firmware?
 
@@ -20,14 +20,15 @@ Most budget wireless adapters share the same off-the-shelf reference hardware (s
 
 The goal here is straightforward: **keep the inexpensive commodity hardware and replace the entire stock software stack**. The full pipeline is written in Rust and completely open source:
 * **Wireless CarPlay side (CatPlay)**: Reuses CatPlay's wireless receiver for Bluetooth, MFi, HomeKit, iAP2, AirPlay, and RTP.
-* **P2L bridge (`Carlife/app`)**: Advertises a 1280×720 display to the iPhone and passes H.264 video straight through without re-encoding (injecting missing SPS/PPS on keyframes when needed; only the local connection screen is rendered with `x264`). Audio is decoded once from AAC/Opus into CarLife PCM frames with unified arbitration for calls, Siri, prompts, and the microphone. Touch, media keys, and rotary inputs are translated to CarPlay HID reports, while navigation guidance (HUD) and media metadata are bridged over iAP2.
+* **CarPlay conversion (`Carlife/app`)**: Advertises a 1280×720 display to the iPhone and passes H.264 video straight through without re-encoding (injecting missing SPS/PPS on keyframes when needed; only the local connection screen is rendered with `x264`). Audio is decoded once from AAC/Opus into CarLife PCM frames with unified arbitration for calls, Siri, prompts, and the microphone. Touch, media keys, and rotary inputs are translated to CarPlay HID reports, while navigation guidance (HUD) and media metadata are bridged over iAP2.
+* **Wireless CarLife input** uses `openlife-hu` to connect to the Android phone you confirm. P2L forwards H.264 and CarLife audio directly and sends touch and key events back to the phone.
 * **Wired CarLife side (OpenLife)**: Handles the CarLife session, transport, and head-unit-specific quirks.
 
 ## About OpenLife
 
-[OpenLife (`openlife-rs`)](https://github.com/kuailezhiyuan/openlife-rs) is an unofficial, open-source Rust CarLife protocol library (not affiliated with Baidu; derived from [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl) and licensed under `GPL-3.0-or-later`). It is decoupled from CarPlay and structured as a multi-crate workspace (`openlife-proto`, `openlife-md`, `openlife-profiles`, `openlife-usb`, `openlife-tcp`, plus a reserved `openlife-hu`):
+[OpenLife (`openlife-rs`)](https://github.com/kuailezhiyuan/openlife-rs) is an unofficial, open-source Rust CarLife protocol library (not affiliated with Baidu; derived from [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl) and licensed under `GPL-3.0-or-later`). It is decoupled from CarPlay and structured as a multi-crate workspace (`openlife-proto`, `openlife-md`, `openlife-profiles`, `openlife-usb`, `openlife-tcp`, and `openlife-hu`):
 
-* **Multiple transports**: Supports Linux FunctionFS, Linux `/dev/usb_accessory` (USB AOA), 7-port TCP (useful for desktop mock head-unit testing), and arbitrary duplex byte streams. This fork's P2L app uses `/dev/usb_accessory` and TCP listen modes.
+* **Multiple transports**: Supports Linux FunctionFS, Linux `/dev/usb_accessory` (USB AOA), 7-port TCP (useful for desktop mock head-unit testing), and arbitrary duplex byte streams. P2L connects to Android over TCP, uses `/dev/usb_accessory` for the car and can listen on TCP for a simulated head unit.
 * **Full MD protocol stack**: Manages CarLife handshake and authentication (v2 MD5 challenge and optional RSA signing), keepalives, and control, video, media (`MEDIA`), navigation prompt (`TTS`), microphone (`VR`), touch/key input, subscription, and vehicle data channels.
 * **Decoupled head-unit profiles (`openlife-profiles`)**: Selects per-head-unit behavior by the reported channel ID, separating quirks—such as fixed resolution, pause keepalives, foreground video recovery, frame-size limits, video queue/IDR recovery, stale media PCM expiry, duplicate touch-down filtering, Siri half-duplex handoff, and HUD throttling/road-name formatting—from the core state machine.
 
@@ -54,6 +55,6 @@ This fork has only been verified on the following hardware and vehicle so far (`
 ## Acknowledgments
 
 * CatPlay and Carplay2Air are developed by [catplay-labs and contributors](https://github.com/catplay-labs/catplay) (this fork is based on `f348f3d`).
-* [OpenLife](https://github.com/kuailezhiyuan/openlife-rs) (pinned at `cc07843` in P2L) is derived from [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl).
+* [OpenLife](https://github.com/kuailezhiyuan/openlife-rs) (pinned at `f9adb25` in P2L) is derived from [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl).
 * See [Sources and notices](Carlife/README.md#sources-and-notices) for component provenance and licenses.
 * Based on [LIVI](https://github.com/f-io/LIVI) by Lasse Heitgres.

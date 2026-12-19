@@ -1,8 +1,8 @@
-# CarPlay to CarLife (P2L)
+# P2L – Wireless CarPlay or CarLife to wired CarLife
 
 [CatPlay](../README.md) · English · [简体中文](README.zh-CN.md) · [LY2872 platform guide](platform/README.md)
 
-P2L connects an iPhone running wireless CarPlay to a head unit that accepts wired Baidu CarLife. The adapter acts as a CarPlay receiver for the phone and a CarLife mobile device for the car.
+P2L connects one phone at a time to a head unit that supports wired Baidu CarLife. Choose wireless CarPlay on iPhone or wireless CarLife on Android. The Android input has passed simulated tests and still needs validation with a real phone and head unit.
 
 The supported board is **LY2872** (Allwinner V851S, RTL8733BS, 64 MiB RAM, 16 MiB NOR) with an MFi chip. The upstream V851S3 firmware targets different hardware. [LY8952](platform/kernel/LY8952-OFFLINE.md) is for offline development only. For a bootable system, follow the [platform guide](platform/README.md). The Yocto target `p2l-carlife-image` includes the application. The recovery target `p2l-base-image` leaves it out.
 
@@ -24,15 +24,19 @@ To build the original CarPlay transmitter, use the default command.
 cargo build --locked -p catplay_c2a
 ```
 
-The [default features](../c2a/catplay_c2a/Cargo.toml) include `output-carplay`, `ui` and `jemalloc`. The [build script](../c2a/catplay_c2a/build.rs) requires exactly one of `output-carplay` or `output-carlife`. There is no runtime switch. For cross-compilation, use libraries for the target architecture. Adding `static-native` to `output-carlife,ui` builds bundled D-Bus and libusb. The [Yocto recipe](platform/yocto/meta-p2l/recipes-apps/catplay-p2l/catplay-p2l_git.bb) uses the regular P2L features.
+The [default features](../c2a/catplay_c2a/Cargo.toml) include `output-carplay`, `ui` and `jemalloc`. The [build script](../c2a/catplay_c2a/build.rs) requires exactly one of `output-carplay` or `output-carlife`. The output is fixed at build time. P2L can switch phone inputs at runtime. For cross-compilation, use libraries for the target architecture. Adding `static-native` to `output-carlife,ui` builds bundled D-Bus and libusb. The [Yocto recipe](platform/yocto/meta-p2l/recipes-apps/catplay-p2l/catplay-p2l_git.bb) uses the regular P2L features.
 
 ## How the bridge works
 
-[CatPlay's wireless receiver](../catplay_carplay_rx_gadget/) handles the iPhone connection using the existing Bluetooth, MFi, HomeKit, iAP2, AirPlay and RTP code. [P2L](app/src/prod_gadget.rs) starts that receiver and an [OpenLife session](app/src/carlife_output/) instead of the CarPlay USB transmitter. Each phone has a [control adapter](app/src/proxy_rpc/tx_adapter.rs) for setup, mode changes and teardown. Once opened, the media streams bypass the control queue.
+The [source selector](app/src/sources/) routes the active phone to a single [OpenLife session](app/src/carlife_output/) with the car. Switching phones keeps the USB AOA connection open.
+
+**Wireless CarLife on Android** uses [OpenLife's HU client](app/src/carlife_ingress/). The phone connection uses a plaintext handshake with strict authentication. It starts at 4.2 and tries 4.0, 3.0 and 2.0 in order only after explicit version rejections. P2L forwards H.264, media, prompts and microphone data directly and sends touch and key events back to the phone.
+
+**Wireless CarPlay on iPhone** uses [CatPlay's wireless receiver](../catplay_carplay_rx_gadget/) and [control adapter](app/src/proxy_rpc/tx_adapter.rs). The table describes CarPlay conversion.
 
 | Path | Processing |
 | --- | --- |
-| Video to the car | P2L advertises 1280 × 720 and forwards the phone's H.264 without transcoding. The [video adapter](app/src/proxy_rpc/avc.rs) can prepend missing SPS/PPS headers to keyframes. CatPlay's UI renderer and x264 produce the local connection screen. |
+| Video to the car | P2L advertises 1280 × 720 and forwards the phone's H.264 without transcoding. The [video adapter](app/src/avc.rs) can prepend missing SPS/PPS headers to keyframes. CatPlay's UI renderer and x264 produce the local connection screen. |
 | Audio to the car | CatPlay decodes AAC or Opus once. [carlife-audio](carlife-audio/) converts and frames the PCM for CarLife. The [audio arbiter](app/src/audio/audio_arbiter.rs) coordinates calls, Siri, prompts and microphone capture. |
 | Input from the car | OpenLife handles the CarLife protocol, vehicle profiles and input filtering. The [input bridge](app/src/proxy_rpc/car_to_iphone.rs) maps touch, media keys and rotary controls to CarPlay HID reports. Microphone audio travels back through the audio adapter. |
 
@@ -64,6 +68,16 @@ The optional `openlife-trace` library handles protocol tracing independently of 
 Download the handshake sample separately at `/carlife/`. Both downloads can contain unredacted identifiers, authentication data or location. Keep them private.
 
 Park, pause music, and lower the volume before using the hardware tests on `/carlife/`. Speak continuously while listening for the 3-second 1 kHz tone. **CH3 media** pairs CH3 playback with CH5 capture. Packet counts, bytes, and RMS describe microphone input only. Listen to verify speaker output. This test has not yet been verified in a vehicle.
+
+### Switch phones
+
+Park the car, connect the adapter to the head unit and open **无线投屏** at `http://192.168.50.2/carlife/`.
+
+1. Join the adapter's Wi-Fi on Android, enable wireless CarLife and select **切到 CarLife**.
+2. Check the phone's Wi-Fi IPv4 address and select **确认连接** next to that address. If the phone is missing from the list, enter its IPv4 address on the adapter's network and select **确认连接此地址**.
+3. Select **切到 CarPlay** to switch back to iPhone or **返回选源页** to stop projection. Switching interrupts Android call audio.
+
+P2L remembers only the last successful mode. With no saved mode, a paired iPhone still reconnects automatically. After an Android session, P2L searches again and waits for confirmation before giving the phone access to touch and microphone input.
 
 ## Tests
 
@@ -98,7 +112,7 @@ Queue counts and successful USB writes show how far data traveled through the ad
 
 ## Sources and notices
 
-- [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb) is the upstream base of [this fork](https://github.com/kuailezhiyuan/catplay). The [application manifest](app/Cargo.toml) pins [OpenLife `cc07843`](https://github.com/kuailezhiyuan/openlife-rs/commit/cc078439566226b841a8053471a8bc801887ddcc) for CarLife sessions, profiles, USB and TCP.
+- [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb) is the upstream base of [this fork](https://github.com/kuailezhiyuan/catplay). The [application manifest](app/Cargo.toml) pins [OpenLife `f9adb25`](https://github.com/kuailezhiyuan/openlife-rs/commit/f9adb254b75cbe87901c054631650f704a603506) for CarLife sessions, profiles, USB and TCP.
 - [Notices](provenance/NOTICE), [historical source revisions](provenance/source-revisions.json) and [protocol references](provenance/protocol-upstreams.json) document earlier imports and adaptations.
 - [RCS and CSM credits](carplay-rcs/NOTICE.md) cover DiPlay and xcertplay. The [connection font notice](app/assets/NOTICE) identifies the Noto Sans CJK SC subset and its [license](app/assets/OFL.txt).
 

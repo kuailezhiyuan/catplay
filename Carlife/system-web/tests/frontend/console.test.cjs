@@ -626,3 +626,60 @@ test('original duplex and HUD keep empty POST bodies, recording still downloads 
   for(const timer of h.timers.filter(t=>t.ms===60000))timer.callback();
   assert.deepEqual(h.errors,[]);
 });
+
+test('source selection is explicit, preserves candidate identity and reports stale confirmation',async()=>{
+  const choices=[];
+  const h=pageHarness('carlife',async(path,options)=>{
+    if(path==='/system/api/status')return reply(systemStatus);
+    if(path==='/carlife/api/status')return reply({sections:{carlife:{attached:true},source:{target:'carlife',current:'carplay',phase:'discovery',candidates:[{id:'round-1',ip:'192.168.50.102'}]}}});
+    if(path==='/carlife/api/source'){
+      const choice=JSON.parse(options.body);
+      choices.push(choice);
+      if(choice.action==='confirm')return {ok:false,status:409,text:async()=>'手机已过期'};
+      return reply({accepted:true},202);
+    }
+    return reply({});
+  });
+  await h.settle();
+  const el=id=>h.doc.getElementById('source-'+id);
+  assert.match(el('state').textContent,/目标 CarLife · 当前 CarPlay · 等待确认/);
+  assert.deepEqual(choices,[]);
+  await el('candidates').children[0].click();
+  assert.match(h.doc.getElementById('notice').textContent,/手机已过期/);
+  for(const action of ['cancel','standby','carplay','discover'])await el(action).click();
+  el('ip').value='192.168.50.122';
+  await el('connect').click();
+  assert.deepEqual(choices,[{action:'confirm',candidate:'round-1'},{action:'cancel'},{action:'standby'},{action:'carplay'},{action:'discover'},{action:'connect',ip:'192.168.50.122'}]);
+  assert.match(h.doc.getElementById('notice').textContent,/已受理/);
+});
+
+test('Android passthrough hides managed microphone and call state before the first IDR and while paused',async()=>{
+  const sections = {
+    source:{target:'carlife',current:'standby',phase:'video',passthrough:true},
+    microphone:{requested:false,start_written:false,queued_samples:42,silence_samples:12},
+    audio_Media:{samples:123,dropped_samples:2}
+  };
+  const h=pageHarness('carlife',async url=>{
+    if(url==='/system/api/status')return reply(systemStatus);
+    if(url==='/carlife/api/status')return reply({sections});
+    assert.equal(url,'/carlife/api/config');
+    return reply(require('./config-fixture.cjs'));
+  });
+  await h.settle();
+  const byId=h.doc.getElementById;
+  const poll=h.timers.find(timer=>timer.ms===2000).callback;
+  for (const phase of ['video','streaming','paused']) {
+    sections.source.phase=phase;
+    await poll();
+    for (const id of ['mic-requested','mic-written','mic-queue','mic-silence','call-active']) {
+      assert.match(byId(id).textContent,/安卓直通，状态未知/);
+    }
+    assert.match(byId('audio-metrics').children[0].children[1].textContent,/未统计/);
+  }
+  sections.source={target:'carplay',current:'carplay',phase:'streaming',passthrough:false};
+  await poll();
+  assert.equal(byId('call-active').textContent,'未在通话');
+  assert.equal(byId('mic-written').textContent,'否');
+  assert.equal(byId('audio-metrics').children[0].children[1].textContent,'123 / 2');
+  assert.deepEqual(h.errors,[]);
+});

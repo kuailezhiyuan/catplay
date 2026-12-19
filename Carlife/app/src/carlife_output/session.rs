@@ -91,14 +91,7 @@ impl Delegate for Host {
         }
     }
     fn state_changed(&self, state: SessionState) {
-        let inner = &self.link.0;
-        if inner
-            .video_enabled
-            .swap(state.video_active, Ordering::AcqRel)
-            && !state.video_active
-        {
-            inner.input.retire();
-        }
+        self.link.video_activity(state.video_active);
         self.link
             .audio_state(state.microphone_active, state.prompt_active);
     }
@@ -127,9 +120,8 @@ impl Delegate for Host {
     fn session(&self, up: bool) {
         self.link
             .timeline("MD->app", "session.ready", || json!({"up":up}));
-        self.link.0.ready.store(up, Ordering::Release);
-        self.link.arbiter().wake();
         if up {
+            self.link.sources_online();
             self.link.restore_metadata();
         } else {
             self.monitor
@@ -137,10 +129,12 @@ impl Delegate for Host {
                 .set_status("call", serde_json::Value::Null);
             self.link.reset_session();
         }
+        self.link.arbiter().wake();
         self.monitor
             .emit(json!({"event":"carlife_session","up":up}));
     }
     fn screen_named(&self, width: u32, height: u32, fps: u32) {
+        self.link.canvas(width, height, fps);
         self.link.0.video_ready.store(true, Ordering::Release);
         self.link.arbiter().wake();
         self.monitor
@@ -175,22 +169,16 @@ impl link::Location for Host {
 }
 impl link::Input for Host {
     fn panel_input(&self, input: PanelInput) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send + '_>> {
-        use crate::proxy_rpc::car_to_iphone::Event;
-        let event = match input {
-            PanelInput::Touch(touch) => Event::Touch(touch.contacts().to_vec()),
-            PanelInput::VoiceKey(active) => Event::VoiceKey { active },
-            PanelInput::Command(code) => Event::Key { code },
-        };
-        match &event {
-            Event::VoiceKey { active } => self
+        match input {
+            PanelInput::VoiceKey(active) => self
                 .link
                 .timeline("HU->app", "voice.button", || json!({"active":active})),
-            Event::Key { code: Command::Siri } => self
+            PanelInput::Command(Command::Siri) => self
                 .link
                 .timeline("HU->app", "voice.button", || json!({"command":"Siri"})),
             _ => {}
         }
-        self.link.route_input(&self.shared, event);
+        self.link.route_input(&self.shared, input);
         Box::pin(std::future::ready(Ok(())))
     }
     fn press(&self, command: Command) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send + '_>> {
@@ -234,7 +222,7 @@ impl Host {
             screen: self.screen_chosen(),
             ..Default::default()
         };
-        run_transport(transport, &machine, None, &ports).await?;
+        run_transport(super::video_time::VideoTime(transport), &machine, None, &ports).await?;
         Ok(())
     }
 }

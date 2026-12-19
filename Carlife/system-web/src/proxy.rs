@@ -22,6 +22,7 @@ pub(crate) fn allowed(method: &str, path: &str) -> bool {
         ) | (
             "POST",
             "/carlife/api/status"
+                | "/carlife/api/source"
                 | "/carlife/api/config"
                 | "/carlife/api/diag/ch4_ch5_duplex"
                 | "/carlife/api/diag/test_hud"

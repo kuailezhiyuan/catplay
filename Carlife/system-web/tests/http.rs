@@ -635,3 +635,35 @@ fn reading_a_manual_stop_never_creates_an_abnormal_exit_record() {
         "status reads must not write their own interpretation of process exits"
     );
 }
+
+#[test]
+fn source_post_uses_the_existing_bounded_unix_proxy() {
+    let fixture = Fixture::new(None);
+    let listener = UnixListener::bind(fixture.root.join("app.sock")).unwrap();
+    let worker = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let mut wire = String::new();
+        while !wire.ends_with(r#"{"action":"carplay"}"#) {
+            let mut buf = [0; 1024];
+            let n = socket.read(&mut buf).unwrap();
+            assert_ne!(n, 0);
+            wire.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+        }
+        assert!(wire.starts_with("POST /carlife/api/source HTTP/1.1\r\n"));
+        assert!(wire.contains("X-P2L-Control: 1\r\n"));
+        socket
+            .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: 17\r\n\r\n{\"accepted\":true}")
+            .unwrap();
+    });
+    assert_eq!(
+        fixture
+            .post("/carlife/api/source", json!({"action":"carplay"}))
+            .0,
+        202
+    );
+    worker.join().unwrap();
+    assert_eq!(fixture.get("/carlife/api/source").0, 404);
+}

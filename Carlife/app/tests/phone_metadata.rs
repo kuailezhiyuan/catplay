@@ -570,6 +570,27 @@ async fn full_queue_retries_pending_hide_and_arrival_without_another_phone_updat
 }
 
 #[tokio::test]
+async fn source_handoff_waits_for_the_navigation_withdrawal_in_a_full_fifo() {
+    let (link, monitor, handle) = fixture();
+    let mut receiver = phone(&link, &monitor);
+    let mut nav = receiver.open_iap2().await.unwrap();
+    guide(&mut nav, &handle, 90).await;
+    let mut peer = Peer::connect(&link).await;
+    peer.send(id::HU_DATA_SUBSCRIBE_START, &turns()).await;
+    peer.expect(id::NEXT_TURN).await;
+    fill_host_queue(&link);
+    drop(nav);
+    assert!(!link.metadata_released());
+    expect_marker(&mut peer).await;
+    assert!(link.metadata_released());
+    expect_hide(&mut peer).await;
+    assert_eq!(
+        next_hud_message(&mut peer).await.body,
+        proto::module_status(proto::NAVI_MODULE, proto::NAVI_IDLE)
+    );
+}
+
+#[tokio::test]
 async fn full_queue_withdraws_the_old_phone_then_shows_only_the_latest_turn() {
     use crate::proxy_rpc::nav::NavSession;
     let (link, monitor, handle) = fixture();

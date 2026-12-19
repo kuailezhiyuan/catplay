@@ -389,9 +389,35 @@ impl CarManager {
     pub(crate) fn audio(&self, role: Role) -> &AudioMetrics {
         &self.arbiter().metrics[role.index()]
     }
+    pub(crate) fn relinquish_audio(&self) -> AppResult<()> {
+        let state = self.arbiter().voice();
+        if state.calls.busy() {
+            return Err("通话中，暂时无法切换手机".into());
+        }
+        if state.probe.is_some() || state.diagnostic {
+            return Err("硬件测试正在运行".into());
+        }
+        // Keep call admission and withdrawal under the same voice lock.
+        if state.phone.is_some() {
+            self.replace_audio(state, None);
+        }
+        Ok(())
+    }
+    pub(crate) fn audio_released(&self) -> bool {
+        let state = self.arbiter().voice();
+        !state.releasing
+            && !state.ending_assistant
+            && !state.external_recording
+            && !state.duplex.active
+            && state.assistant == Phase::Waiting
+            && !state.closing_mic
+            && !state.calls.busy()
+    }
     pub(crate) fn switch_phone_audio(&self, phone: Option<u64>) {
+        self.replace_audio(self.arbiter().voice(), phone);
+    }
+    fn replace_audio(&self, mut state: MutexGuard<'_, Voice>, phone: Option<u64>) {
         let arbiter = self.arbiter();
-        let mut state = arbiter.voice();
         let mut media = arbiter.media();
         if let Some(probe) = &mut state.probe {
             probe.interrupt("手机连接已变更");

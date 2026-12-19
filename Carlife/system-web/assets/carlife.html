@@ -3,6 +3,20 @@
 <body data-page="carlife"><a class="skip" href="#main">跳到正文</a><header><a class="brand" href="/system/">LynxAir</a><nav aria-label="主导航"><a href="/system/">系统管理</a><a href="/carlife/" aria-current="page">CarLife 调试</a><a href="/system/diagnostics/">日志诊断</a></nav></header><noscript>请开启 JavaScript 以读取设备状态和执行操作。页面由系统提供，CarLife 停止后仍可访问。</noscript><main id="main"><div class="heading"><p class="eyebrow">LYNXAIR / CONNECTION & MEDIA</p><h1>CarLife 调试</h1><p class="lead">分别查看手机到盒子、盒子到车机的链路；收发计数不等于车机已经播放。</p></div><p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
 
 <div class="statusline"><p id="carlife-connection" class="hint" role="status">正在读取主程序数据…</p><span id="carlife-badge" class="badge">尚未读取</span></div><p id="carlife-updated" class="hint">最后更新：尚未读取</p><p id="app-disabled-reason" class="notice">正在确认主程序是否可用，依赖主程序的操作暂不可用。</p>
+<section class="card wide"><h2>无线投屏</h2>
+<p id="source-state" class="stat">正在读取选源状态…</p>
+<p id="source-error" class="hint" role="status"></p>
+<div class="actions">
+<button id="source-carplay" data-app data-source disabled>切到 CarPlay</button>
+<button id="source-discover" data-app data-source disabled>切到 CarLife</button>
+<button id="source-standby" class="secondary" data-app data-source disabled>返回选源页</button>
+</div>
+<p class="hint">请停车操作。安卓手机先加入盒子热点并开启无线 CarLife。核对手机的 Wi-Fi 地址后再确认，连接后车机触控和麦克风将交给这台手机。切走会中断安卓通话音频。</p>
+<div id="source-candidates" class="actions"></div>
+<div class="actions"><label>手动输入手机 IP<input id="source-ip" type="text" inputmode="decimal" placeholder="192.168.50.100" maxlength="15"></label>
+<button id="source-connect" data-app data-source disabled>确认连接此地址</button>
+<button id="source-cancel" class="secondary" data-app data-source disabled hidden>取消查找</button></div>
+</section>
 <div class="grid"><section class="card"><p class="eyebrow">01 / 手机 → 盒子</p><h2>手机输入</h2><p id="phone-state" class="stat">尚未读取</p><p class="hint">这里只显示手机连接阶段。投屏通道打开后，仍需在车机上确认画面。</p></section>
 <section class="card"><p class="eyebrow">02 / 盒子 → HU</p><h2>CarLife 输出</h2><p id="hu-state" class="stat">尚未读取</p><p id="transport-state" class="hint">尚未读取传输状态</p><div class="metrics"><div class="metric"><span>累计入队帧数</span><strong id="video-frames">—</strong></div><div class="metric"><span>入队帧率</span><strong id="video-fps">—</strong></div><div class="metric"><span>视频拒收帧数</span><strong id="video-rejected">—</strong></div><div class="metric"><span>等待 IDR</span><strong id="video-idr">—</strong></div></div><p class="hint">状态响应、帧计数和队列数据均不能确认车机实际显示画面。</p></section>
 <section class="card wide"><h2>音频与麦克风</h2><div id="audio-metrics" class="metrics"><p class="hint">尚未读取音频计数</p></div><dl><dt>麦克风请求</dt><dd id="mic-requested">尚未读取</dd><dt>CH5 启动已写入</dt><dd id="mic-written">尚未读取</dd><dt>麦克风队列样本</dt><dd id="mic-queue">尚未读取</dd><dt>填充静音样本</dt><dd id="mic-silence">尚未读取</dd></dl><p class="hint">音频计数记录适配层提交和丢弃的样本数。请在车内确认实际播放效果。</p></section></div>

@@ -3,8 +3,9 @@ use super::{car_to_iphone::Input, metadata::Metadata};
 use crate::{AppResult, config::Config, monitor::Monitor, web::DiagnosticAction};
 use crate::{audio::AudioArbiter, carlife_output::session::Host};
 use crate::{
-    connection_ui::{ConnectionUi, DisplaySource, UiState, VideoSource, state_label},
+    connection_ui::{ConnectionUi, UiState, state_label},
     pairing::Pairing,
+    sources::VideoSource,
 };
 use catplay_carplay::carplay_rx::sink::AirPlayServerShared;
 use openlife_md::{
@@ -31,15 +32,15 @@ pub(crate) struct Inner {
     pub(crate) outlet: Arc<Outlet>,
     pub(super) sink: Arc<Sink>,
     pub(crate) session: Mutex<Option<SessionHandle>>,
-    pub(super) idr_requested: AtomicBool,
+    pub(crate) idr_requested: AtomicBool,
     start: Instant,
     pub(crate) ready: AtomicBool,
     pub(crate) video_ready: AtomicBool,
     pub(crate) video_enabled: AtomicBool,
-    pub(super) video_frames: AtomicU64,
-    pub(super) video_bytes: AtomicU64,
-    pub(super) video_rejected: AtomicU64,
-    pub(super) video_source: Mutex<VideoSource>,
+    pub(crate) video_frames: AtomicU64,
+    pub(crate) video_bytes: AtomicU64,
+    pub(crate) video_rejected: AtomicU64,
+    pub(crate) video_source: Mutex<VideoSource>,
     pub(crate) input: Input,
     pub(super) pairing: Pairing,
     pub(crate) diagnostic_navigation_until_ms: AtomicU64,
@@ -161,6 +162,9 @@ impl CarManager {
             .video_source
             .lock()
             .expect("video source mutex poisoned");
+        if !source.allows(owner) {
+            return;
+        }
         if source.owner != Some(owner) {
             self.switch_phone_audio(Some(owner));
             self.record_metadata(owner);
@@ -190,6 +194,7 @@ impl CarManager {
         self.switch_phone_audio(None);
         source.owner = None;
         self.retire_phone_video(&mut source);
+        source.carplay_lost(self, owner);
         true
     }
     pub fn open_phone(&self, owner: u64) {
@@ -198,6 +203,9 @@ impl CarManager {
             .video_source
             .lock()
             .expect("video source mutex poisoned");
+        if !source.allows(owner) {
+            return;
+        }
         if source.receiver != Some(owner) {
             source.receiver = Some(owner);
             source.stream = None;
@@ -242,14 +250,19 @@ impl CarManager {
         let mut last_status = Instant::now();
         let mut last_status_video_frames = 0;
 
+        let mut relay: Option<crate::sources::Relay> = None;
         let outcome: AppResult<()> = async {
             loop {
                 let result = tokio::select! {
                     result = &mut session => Some(result),
+                    result = async { relay.as_mut().unwrap().await }, if relay.is_some() => {
+                        relay = None;
+                        self.relay_ended(result).err().map(Err)
+                    }
                     changed = shutdown.changed() => {
                         changed?;
                         if *shutdown.borrow() {
-                            if !self.ready() {
+                            if relay.is_some() || !self.ready() {
                                 return Ok(());
                             }
                             // The session must keep polling while the recorder closes.
@@ -267,7 +280,10 @@ impl CarManager {
                         return Err("CarLife input worker stopped".into());
                     }
                     _ = self.arbiter().changed() => self.drive_audio().err().map(Err),
-                    _ = tick.tick() => None,
+                    _ = tick.tick() => {
+                        self.drive_source(&shared, &monitor, Instant::now(), &mut relay);
+                        None
+                    },
                 };
                 if let Some(result) = result {
                     match result {
@@ -280,7 +296,9 @@ impl CarManager {
 
                     next_request = Instant::now();
                 }
-                self.drive_metadata()?;
+                if self.diagnostics_allowed() {
+                    self.drive_metadata()?;
+                }
                 if let Err(error) = self.expire_diagnostic_hud() {
                     monitor.error("expire CarLife HUD diagnostic", &error);
                     self.0
@@ -316,6 +334,20 @@ impl CarManager {
             }
         }
         .await;
+        if let Some(mut relay) = relay {
+            self.video_source().disconnected(self);
+            // Native release requires the live MD scheduler for all six writes.
+            let result = tokio::select! {
+                result = &mut relay => result,
+                ended = &mut session => {
+                    if let Err(error) = ended { monitor.error("HU ended while releasing Native", &error); }
+                    relay.await
+                }
+            };
+            if let Err(error) = result {
+                monitor.error("release wireless CarLife on shutdown", &error);
+            }
+        }
         self.reset_session();
         input.abort();
         diagnostic.abort();
@@ -353,13 +385,8 @@ impl CarManager {
             .store(0, Ordering::Release);
 
         self.reset_speech();
-        let mut source = inner
-            .video_source
-            .lock()
-            .expect("video source mutex poisoned");
-        source.last_phone_idr = None;
-        source.displaying = DisplaySource::None;
-        source.ui_touches = 0;
+        let mut source = self.video_source();
+        source.disconnected(self);
         inner
             .idr_requested
             .store(source.screen_open(), Ordering::Release);
@@ -377,6 +404,9 @@ impl CarManager {
         } else {
             "Connecting"
         };
+        if let Some(status) = self.source_status() {
+            diagnostics.set_status("source", status);
+        }
         diagnostics.set_status("carlife_transport", self.0.trace.status(self.trace_mode()));
         diagnostics.set_status(
             "connection_ui",
@@ -424,6 +454,14 @@ impl CarManager {
         let link = self.clone();
         tokio::spawn(async move {
             while let Some(Request { phone, op, done }) = rx.recv().await {
+                let source = link.video_source();
+                if !matches!(op, TxAdapterOp::Release) && !source.allows(phone) {
+                    log::debug!("CarPlay control rejected for retired phone {phone}");
+                    continue;
+                }
+                if matches!(op, TxAdapterOp::Setup | TxAdapterOp::Record | TxAdapterOp::Release) {
+                    drop(source);
+                }
                 match op {
                     TxAdapterOp::Setup => link.open_phone(phone),
                     TxAdapterOp::Record => link.record_phone(phone),

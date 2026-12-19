@@ -36,6 +36,8 @@ fn state(path: PathBuf) -> (Arc<WebState>, mpsc::Receiver<DiagnosticAction>, Arc
             config_path: path,
             ram_only: false,
             diagnostics: Diagnostics::new(),
+            reset_source: Arc::new(|_| Ok(())),
+            select_source: Arc::new(|_| unreachable!()),
             hu_sample: Arc::new(|| None),
             erase_pairings: Arc::new(move || {
                 let count = count.clone();
@@ -750,5 +752,35 @@ async fn new_capture_replaces_previous_timeline_even_if_stop_was_coalesced() {
             assert_eq!(snapshot["last_seq"], 1);
         }
         state.diagnostics.timeline("app", "test", || json!({}));
+    }
+}
+
+#[tokio::test]
+async fn source_requests_are_typed_and_acknowledge_selection_only() {
+    let dir = TempDir::new();
+    let (mut web, _, _) = state(dir.0.join("config.toml"));
+    Arc::get_mut(&mut web).unwrap().select_source = Arc::new(|request| match request {
+        SourceRequest::Confirm { candidate } if candidate == "expired" => Err("手机已过期".into()),
+        SourceRequest::Connect { ip } if ip == std::net::Ipv4Addr::new(192, 168, 50, 119) => Ok(()),
+        SourceRequest::Standby {} | SourceRequest::Discover {} | SourceRequest::Carplay {} | SourceRequest::Cancel {} => Ok(()),
+        other => panic!("unexpected selection {other:?}"),
+    });
+    for (data, expected) in [
+        (json!({"action":"connect","ip":"192.168.50.119"}), 202),
+        (json!({"action":"carplay"}), 202),
+        (json!({"action":"standby"}), 202),
+        (json!({"action":"discover"}), 202),
+        (json!({"action":"cancel"}), 202),
+        (json!({"action":"confirm","candidate":"expired"}), 409),
+        (json!({"action":"connect","ip":"http://192.168.50.119"}), 400),
+        (json!({"action":"connect","ip":"192.168.50.119","port":80}), 400),
+        (json!({"action":"standby","data":[]}), 400),
+        (json!({"action":"raw","service":123}), 400),
+    ] {
+        let response = exchange(web.clone(), request("POST", "/carlife/api/source", Some(&data))).await;
+        assert_eq!(status(&response), expected, "{data}");
+        if expected == 202 {
+            assert_eq!(value(&response), json!({"accepted":true}));
+        }
     }
 }

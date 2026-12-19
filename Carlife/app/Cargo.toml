@@ -16,6 +16,7 @@ libusb1-sys = { version = "0.7.0", optional = true, features = ["vendored"] }
 openlife-md = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "f9adb254b75cbe87901c054631650f704a603506", default-features = false }
 openlife-profiles = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "f9adb254b75cbe87901c054631650f704a603506" }
 openlife-usb = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "f9adb254b75cbe87901c054631650f704a603506", default-features = false, features = ["accessory"] }
+openlife-hu = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "f9adb254b75cbe87901c054631650f704a603506" }
 openlife-tcp = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "f9adb254b75cbe87901c054631650f704a603506" }
 openlife-trace = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "f9adb254b75cbe87901c054631650f704a603506" }
 lycarplay_carlife_audio = { path = "../carlife-audio" }
@@ -41,6 +42,9 @@ serde_json = "1"
 tokio = { version = "1.48.0", features = ["rt", "macros", "sync", "time", "net", "signal"] }
 # Forward OpenLife events to the existing bounded RAM logger.
 tracing = { version = "0.1.44", features = ["log"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+socket2 = { version = "0.6.5", features = ["all"] }
 
 [dev-dependencies]
 catplay_tokio = { path = "../../async/catplay_tokio" }

@@ -1,8 +1,8 @@
-# CarPlay 转 CarLife（P2L）
+# P2L 无线 CarPlay 与无线 CarLife 转有线 CarLife
 
 [CatPlay](../README.zh-CN.md) · [English](README.md) · 简体中文 · [LY2872 平台指南](platform/README.zh-CN.md)
 
-P2L 让 iPhone 通过无线 CarPlay 连接支持百度有线 CarLife 的车机。对手机来说，转接盒是 CarPlay 接收端。对车机来说，它是 CarLife 移动设备。
+P2L 将 iPhone 的无线 CarPlay 或安卓手机的无线 CarLife 转为一路有线百度 CarLife 输出。一次只能有一部手机投屏。安卓输入已通过模拟测试，仍需在目标手机和车机上验证。
 
 目前支持的板型为 **LY2872**，搭载全志 V851S、RTL8733BS、64 MiB 内存、16 MiB NOR 和 MFi 芯片。上游 V851S3 固件适用于另一种硬件。[LY8952](platform/kernel/LY8952-OFFLINE.md) 目前仅支持离线开发。要构建可启动的系统，请参阅[平台指南](platform/README.zh-CN.md)。Yocto 的 `p2l-carlife-image` 包含应用，恢复镜像 `p2l-base-image` 不含应用。
 
@@ -24,15 +24,19 @@ cargo build --locked -p catplay_c2a --no-default-features --features output-carl
 cargo build --locked -p catplay_c2a
 ```
 
-[默认功能](../c2a/catplay_c2a/Cargo.toml)包含 `output-carplay`、`ui` 和 `jemalloc`。`output-carplay` 和 `output-carlife` 同时启用或都不启用时，[构建脚本](../c2a/catplay_c2a/build.rs)会报错。运行时无法切换输出。交叉编译时要使用目标架构的库。如需使用依赖自带的 D-Bus 和 libusb 源码，请将构建选项改为 `output-carlife,ui,static-native`。[Yocto 配方](platform/yocto/meta-p2l/recipes-apps/catplay-p2l/catplay-p2l_git.bb)采用常规 P2L 构建选项。
+[默认功能](../c2a/catplay_c2a/Cargo.toml)包含 `output-carplay`、`ui` 和 `jemalloc`。`output-carplay` 和 `output-carlife` 同时启用或都不启用时，[构建脚本](../c2a/catplay_c2a/build.rs)会报错。运行时只能切换手机输入，无法切换输出协议。交叉编译时要使用目标架构的库。如需使用依赖自带的 D-Bus 和 libusb 源码，请将构建选项改为 `output-carlife,ui,static-native`。[Yocto 配方](platform/yocto/meta-p2l/recipes-apps/catplay-p2l/catplay-p2l_git.bb)采用常规 P2L 构建选项。
 
 ## 转接盒如何工作
 
-[CatPlay 无线接收端](../catplay_carplay_rx_gadget/)沿用原有的蓝牙、MFi、HomeKit、iAP2、AirPlay 和 RTP 实现来连接 iPhone。[P2L](app/src/prod_gadget.rs) 启动该接收端和 [OpenLife 会话](app/src/carlife_output/)，不启动 CarPlay USB 发送端。每部手机都有一个[控制适配器](app/src/proxy_rpc/tx_adapter.rs)，负责建立连接、切换模式和结束会话。音视频流建立后直接传输，无需经过控制队列。
+[选源模块](app/src/sources/)将当前手机接入同一个 [OpenLife 车机会话](app/src/carlife_output/)。切换手机时，转接盒保留 USB AOA 连接。
+
+**安卓无线 CarLife** 由[无线接收模块](app/src/carlife_ingress/)通过 OpenLife 的 `openlife-hu` 连接手机。手机侧使用明文握手和严格鉴权，从 4.2 开始，仅在手机明确拒绝版本时依次尝试 4.0、3.0、2.0。P2L 直接转发 H.264、媒体、提示音和麦克风数据，将车机触控和按键回传给手机。
+
+**iPhone 无线 CarPlay** 沿用 [CatPlay 无线接收端](../catplay_carplay_rx_gadget/)和[控制适配器](app/src/proxy_rpc/tx_adapter.rs)。下表说明 CarPlay 的转换过程。
 
 | 传输方向 | 处理方式 |
 | --- | --- |
-| 视频传给车机 | P2L 向手机声明 1280 × 720 的分辨率，直接转发 H.264 视频，无需转码。[视频适配器](app/src/proxy_rpc/avc.rs)可以为关键帧补齐缺少的 SPS/PPS。转接盒本地的连接画面由 CatPlay 的界面渲染器和 x264 生成。 |
+| 视频传给车机 | P2L 向手机声明 1280 × 720 的分辨率，直接转发 H.264 视频，无需转码。[视频适配器](app/src/avc.rs)可以为关键帧补齐缺少的 SPS/PPS。转接盒本地的连接画面由 CatPlay 的界面渲染器和 x264 生成。 |
 | 音频传给车机 | CatPlay 只解码一次 AAC 或 Opus。[carlife-audio](carlife-audio/) 将 PCM 转换为 CarLife 所需的格式并封装成帧。[音频调度模块](app/src/audio/audio_arbiter.rs)协调通话、Siri、提示音和麦克风采集。 |
 | 车机输入传回手机 | OpenLife 处理 CarLife 协议、车型适配和输入过滤。[输入模块](app/src/proxy_rpc/car_to_iphone.rs)将触摸、媒体按键和旋钮操作转换为 CarPlay HID 报告。麦克风音频通过音频适配器回传。 |
 
@@ -64,6 +68,16 @@ cargo build --locked -p catplay_c2a
 车机握手样本在 `/carlife/` 单独下载。两种下载都可能包含未脱敏的设备标识、认证数据或位置，请勿公开分享。
 
 在 `/carlife/` 的「真实硬件测试」中，停车后暂停音乐、调低音量。测试时持续讲话，听 3 秒的 1 kHz 提示音。「CH3 媒体」同时用 CH3 播放、CH5 收音。包数、字节数和 RMS 只反映麦克风输入，扬声器是否出声请以试听为准。该测试尚未实车验证。
+
+### 切换投屏手机
+
+停车并连接车机后，打开 `http://192.168.50.2/carlife/` 的「无线投屏」。
+
+1. 让安卓手机加入转接盒热点，开启无线 CarLife，点击「切到 CarLife」。
+2. 核对手机的 Wi-Fi IPv4 地址，点击对应的「确认连接」。若列表中没有这部手机，手动输入它在热点内的 IPv4 地址，点击「确认连接此地址」。
+3. 点击「切到 CarPlay」切回 iPhone，或点击「返回选源页」停止投屏。切换会中断安卓通话音频。
+
+P2L 只记住上次成功投屏的模式。没有记录时，已配对的 iPhone 仍会自动回连。上次使用安卓时，P2L 会重新查找手机，确认后才将车机触控和麦克风交给它。
 
 ## 测试
 
@@ -98,7 +112,7 @@ node --test Carlife/system-web/tests/frontend/console.test.cjs
 
 ## 来源与署名
 
-- [本 fork](https://github.com/kuailezhiyuan/catplay) 基于 [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb)。[应用依赖清单](app/Cargo.toml)将 [OpenLife 固定在 `cc07843`](https://github.com/kuailezhiyuan/openlife-rs/commit/cc078439566226b841a8053471a8bc801887ddcc)，用于 CarLife 会话、车型适配、USB 和 TCP 传输。
+- [本 fork](https://github.com/kuailezhiyuan/catplay) 基于 [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb)。[应用依赖清单](app/Cargo.toml)将 [OpenLife 固定在 `f9adb25`](https://github.com/kuailezhiyuan/openlife-rs/commit/f9adb254b75cbe87901c054631650f704a603506)，用于 CarLife 会话、车型适配、USB 和 TCP 传输。
 - 早期引入及改编的代码见[署名说明](provenance/NOTICE)、[历史来源版本](provenance/source-revisions.json)和[协议参考资料](provenance/protocol-upstreams.json)。
 - [RCS 和 CSM 署名说明](carplay-rcs/NOTICE.md)列出了 DiPlay 和 xcertplay 的贡献。[连接画面字体说明](app/assets/NOTICE)记录了 Noto Sans CJK SC 子集的来源和[许可证](app/assets/OFL.txt)。
 

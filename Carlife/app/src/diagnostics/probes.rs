@@ -91,6 +91,8 @@ struct DiagnosticCapture {
 impl DiagnosticCapture {
     fn begin(link: &CarManager, monitor: &Monitor) -> AppResult<Self> {
         link.require_diagnostic_hu()?;
+        let source = link.video_source();
+        source.check_diagnostics()?;
         link.begin_diagnostic_capture()?;
         Ok(Self {
             link: link.clone(),
@@ -225,7 +227,7 @@ impl CarManager {
             .0
             .diagnostic_navigation_until_ms
             .load(Ordering::Acquire);
-        if deadline != 0 && self.start().elapsed().as_millis() as u64 >= deadline {
+        if deadline != 0 && (self.start().elapsed().as_millis() as u64 >= deadline || !self.diagnostics_allowed()) {
             let metadata = self.metadata_state();
             if !metadata.route_active()
                 && let Err(error) = self.send_command(HostCommand::Navigation(HostNavigation::RouteEnded(TEST_ROUTE)))
@@ -250,6 +252,8 @@ impl CarManager {
         // Honda requests TBT after NAVI_RUNNING. This test route expires even
         // after HTTP cancellation and does not replace real navigation state.
         {
+            let source = self.video_source();
+            source.check_diagnostics()?;
             let metadata = self.metadata_state();
             if metadata.route_active() {
                 return Err("active navigation owns the HUD".into());
@@ -262,6 +266,14 @@ impl CarManager {
         timeout(Duration::from_secs(2), async {
             loop {
                 self.require_diagnostic_hu()?;
+                if self
+                    .0
+                    .diagnostic_navigation_until_ms
+                    .load(Ordering::Acquire)
+                    == 0
+                {
+                    return Err("手机切换已结束 HUD 测试".into());
+                }
                 if self.0.tbt_subscribed.load(Ordering::Acquire) {
                     return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(());
                 }
@@ -270,6 +282,16 @@ impl CarManager {
         })
         .await
         .map_err(|error| format!("HU has not started CarLife turn-by-turn subscription: {error}"))??;
+        let source = self.video_source();
+        if source.check_diagnostics().is_err()
+            || self
+                .0
+                .diagnostic_navigation_until_ms
+                .load(Ordering::Acquire)
+                == 0
+        {
+            return Err("手机切换已结束 HUD 测试".into());
+        }
         let metadata = self.metadata_state();
         if metadata.route_active() {
             return Err("phone navigation interrupted HUD test".into());
@@ -422,13 +444,20 @@ impl CarManager {
                 }
                 continue;
             }
-            if self.probe_running() {
-                reject_busy(action);
-                continue;
-            }
-            if let DiagnosticAction::AudioProbe { mode, probe_id, reply } = action {
-                self.begin_audio_probe(mode, probe_id, reply, monitor.clone());
-                continue;
+            {
+                let source = self.video_source();
+                if let Err(reason) = source.check_diagnostics() {
+                    reject_busy(action, reason);
+                    continue;
+                }
+                if self.probe_running() {
+                    reject_busy(action, TEST_BUSY);
+                    continue;
+                }
+                if let DiagnosticAction::AudioProbe { mode, probe_id, reply } = action {
+                    self.begin_audio_probe(mode, probe_id, reply, monitor.clone());
+                    continue;
+                }
             }
             let mut run = std::pin::pin!(async {
                 match action {
@@ -468,7 +497,11 @@ impl CarManager {
             let delivered = loop {
                 tokio::select! {
                     done=&mut run=>break done,
-                    pending=actions.recv()=>match pending{Some(other)=>reject_busy(other),None=>return Ok(())},
+                    pending = actions.recv() => {
+                        let Some(other) = pending else { return Ok(()) };
+                        let reason = self.video_source().check_diagnostics().err().unwrap_or(TEST_BUSY);
+                        reject_busy(other, reason);
+                    }
                 }
             };
             if !delivered {
@@ -479,9 +512,11 @@ impl CarManager {
     }
 }
 
-fn reject_busy(action: DiagnosticAction) {
+const TEST_BUSY: &str = "已有硬件测试正在运行";
+
+fn reject_busy(action: DiagnosticAction, reason: &str) {
     use DiagnosticAction::*;
-    let error = "已有硬件测试正在运行".into();
+    let error = reason.into();
     let sent = match action {
         AudioProbe { reply, .. } | CancelProbe { reply, .. } | DuplexTest { reply } | TestHud { reply } => reply.send(Err(error)).is_ok(),
         RecordCh5 { reply } => reply.send(Err(error)).is_ok(),

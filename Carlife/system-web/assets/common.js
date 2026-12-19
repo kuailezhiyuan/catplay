@@ -65,7 +65,7 @@
   }
   function updateDisabled(buttons, {available, busy = false, hardware = true, config = true}) {
     for (const button of buttons) {
-      button.disabled = !available || busy || (button.hasAttribute('data-hardware') && !hardware) || (button.id === 'save-config' && !config);
+      button.disabled = !available || busy || ((button.hasAttribute('data-hardware') || button.hasAttribute('data-source')) && !hardware) || (button.id === 'save-config' && !config);
       button.setAttribute('aria-busy', String(busy));
     }
   }
@@ -210,21 +210,59 @@
       finally { systemBusy = false; gates(); }
     });
   }
+  async function selectSource(body) {
+    if (!appOnline || !huReady || appBusy || systemBusy) return;
+    appBusy = true;
+    gates();
+    try {
+      await request('/carlife/api/source', body);
+      notice('选源请求已受理，请查看投屏状态。');
+    } catch (error) { failure('提交选源请求失败', error); }
+    finally { appBusy = false; gates(); }
+  }
+  if (page === 'carlife') {
+    for (const action of ['carplay', 'discover', 'standby', 'cancel']) {
+      byId('source-' + action).addEventListener('click', () => selectSource({action}));
+    }
+    byId('source-connect').addEventListener('click', () => selectSource({action:'connect', ip:byId('source-ip').value.trim()}));
+  }
+  function renderSource(source, live) {
+    const modes = {standby:'未选择', carplay:'CarPlay', carlife:'CarLife'};
+    const phases = {offline:'等待车机', standby:'等待选择', discovery:'等待确认安卓手机', connecting:'正在连接', switching:'正在切换', video:'等待首帧', streaming:'已投屏', paused:'车机已暂停'};
+    show('source-state', source ? `目标 ${modes[source.target]} · 当前 ${modes[source.current]} · ${phases[source.phase]}` : '尚无选源状态');
+    show('source-error', source?.error || '');
+    byId('source-cancel').hidden = source?.phase !== 'discovery';
+    const list = byId('source-candidates');
+    list.replaceChildren();
+    if (!live) return;
+    for (const peer of source?.candidates || []) {
+      const button = doc.createElement('button');
+      button.setAttribute('data-app','');
+      button.setAttribute('data-source','');
+      button.textContent = '确认连接 ' + peer.ip;
+      button.addEventListener('click', () => selectSource({action:'confirm', candidate:peer.id}));
+      list.append(button);
+    }
+  }
   function renderCarLife(value, live, snapshot) {
     const sections = value.sections;
     if (!sections || typeof sections !== 'object') throw new Error('CarLife 状态缺少 sections');
     huReady = live && sections.carlife?.attached === true;
+    renderSource(sections.source, live);
     const stage = sections.connection_ui?.state;
     show('phone-state', ({waiting:'等待手机连接',connecting:'手机连接中',pairing:'等待配对确认',phone:'手机投屏通道已打开'})[stage] || `阶段：${stage ?? absent}`);
     show('hu-state', sections.carlife?.state ?? (sections.carlife?.attached === false ? '未连接车机' : absent));
     const transport = sections.carlife_transport;
     show('transport-state', transport?.mode === 'usb' ? `USB AOA · 发送 ${transport.tx_frames ?? absent} 帧 / 接收 ${transport.rx_frames ?? absent} 帧` : transport?.mode === 'tcp' ? `TCP 联调 · 发送 ${transport.sent ?? absent} / 接收 ${transport.received ?? absent}` : '传输状态未提供');
-    for (const [id,value] of [['video-frames',sections.carlife?.video_frames],['video-fps',sections.carlife?.video_queued_fps],['video-rejected',sections.video_queue?.rejected],['video-idr',bool(sections.video_queue?.awaiting_idr)],['mic-requested',bool(sections.microphone?.requested)],['mic-written',bool(sections.microphone?.start_written)],['mic-queue',sections.microphone?.queued_samples],['mic-silence',sections.microphone?.silence_samples]]) show(id,value);
+    for (const [id,value] of [['video-frames',sections.carlife?.video_frames],['video-fps',sections.carlife?.video_queued_fps],['video-rejected',sections.video_queue?.rejected],['video-idr',bool(sections.video_queue?.awaiting_idr)]]) show(id,value);
+    const passthrough = sections.source?.passthrough;
+    const unknown = '安卓直通，状态未知';
+    for (const [id,value] of [['mic-requested',bool(sections.microphone?.requested)],['mic-written',bool(sections.microphone?.start_written)],['mic-queue',sections.microphone?.queued_samples],['mic-silence',sections.microphone?.silence_samples]]) show(id,passthrough ? unknown : value);
     const audio = byId('audio-metrics'); audio.replaceChildren();
     for (const [key,label] of [['Media','音乐'],['Nav','导航'],['Speech','Siri'],['Telephony','通话'],['Alert','提示音']]) {
       const item = doc.createElement('div'); item.className = 'metric';
       const title = doc.createElement('span'); title.textContent = `${label} · 提交 / 丢弃样本`;
-      const number = doc.createElement('strong'), counts = sections[`audio_${key}`]; number.textContent = counts ? `${counts.samples ?? absent} / ${counts.dropped_samples ?? absent}` : absent;
+      const number = doc.createElement('strong'), counts = sections[`audio_${key}`]; number.textContent = passthrough ? '安卓直通，未统计' : counts ? `${counts.samples ?? absent} / ${counts.dropped_samples ?? absent}` : absent;
       item.append(title, number); audio.append(item);
     }
     show('debug-mode', value.debug_mode == null ? absent : value.debug_mode ? '开启' : '关闭');
@@ -232,7 +270,7 @@
     show('app-logs', value.log_tail ?? '没有可用日志'); show('protocol', value.protocol_tail ?? '详细协议缓存未开启或没有记录');
     if (live) {
       const call = sections.call;
-      show('call-active', call ? `${callLabel[call.mode]}（${call.overridden ? '手动' : '自动'}）` : '未在通话');
+      show('call-active', passthrough ? unknown : call ? `${callLabel[call.mode]}（${call.overridden ? '手动' : '自动'}）` : '未在通话');
       show('siri-applied', siriLabel[sections.configuration?.applied_siri_reply_channel]);
       lastLive = now(); show('carlife-updated', `最后更新：${lastLive} · 本页成功读取时间`);
     }

@@ -32,7 +32,20 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(35);
 /// Completion must precede removing persistent identity and reconnect files.
 pub type ErasePairings = Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<usize>> + Send>> + Send + Sync>;
 
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SourceRequest {
+    Carplay {},
+    Discover {},
+    Confirm { candidate: String },
+    Connect { ip: std::net::Ipv4Addr },
+    Cancel {},
+    Standby {},
+}
+
 pub struct WebState {
+    pub reset_source: Arc<dyn Fn(bool) -> AppResult<()> + Send + Sync>,
+    pub select_source: Arc<dyn Fn(SourceRequest) -> AppResult<()> + Send + Sync>,
     pub applied_config: Config,
     pub config: Arc<RwLock<Config>>,
     pub next_call: watch::Sender<TelephonyMode>,
@@ -531,6 +544,10 @@ async fn route(request: &Request, state: &Arc<WebState>) -> HttpResult<Response>
         .unwrap_or("");
     match (request.method.as_str(), path) {
         ("GET", "/api/status") => status_response(state),
+        ("POST", "/api/source") => {
+            (state.select_source)(json_body(request)?).map_err(|error| HttpError::new(409, format!("选源失败，{error}")))?;
+            Response::json(202, &json!({"accepted": true}))
+        }
         ("GET", "/api/timeline") => Response::json_bounded(200, &state.diagnostics.timeline_snapshot(), EXPORT_BUDGET),
         ("GET", "/api/diagnostics") => Response::json_bounded(200, &state.diagnostics.export(), EXPORT_BUDGET),
         ("POST", "/api/status") => {
@@ -613,8 +630,11 @@ async fn route(request: &Request, state: &Arc<WebState>) -> HttpResult<Response>
             let path = state.config_path.clone();
             let ram_only = state.ram_only;
             let applied = state.applied_config.clone();
+            let reset_source = state.reset_source.clone();
             let config = tokio::task::spawn_blocking(move || -> HttpResult<Config> {
                 let mut guard = config_state.write().expect("config poisoned");
+                reset_source(reset.erase_pairings)
+                    .map_err(|error| HttpError::new(500, format!("reset projection preference: {error:#?}")))?;
                 if reset.erase_pairings && applied.persist_dir != guard.persist_dir {
                     // A saved directory change takes effect only after restart;
                     // the just-stopped ingress still owned files in the old directory.

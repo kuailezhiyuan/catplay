@@ -1,4 +1,3 @@
-pub(crate) mod avc;
 pub(crate) mod car_manager;
 pub(crate) mod car_to_iphone;
 pub(crate) mod metadata;
