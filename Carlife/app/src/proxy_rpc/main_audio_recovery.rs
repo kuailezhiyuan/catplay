@@ -187,7 +187,7 @@ impl MainAudioRecovery {
         };
         let delay_ms = cfg.delay_ms;
         // Hold arbiter.voice() across gate check and Waiting/InFlight transition (voice -> inner).
-        // When delay_ms == 0, changeModes runs concurrently with the modesChanged 200 OK; the default 1000 ms avoids that race.
+        // When delay_ms == 0, changeModes runs concurrently with the modesChanged 200 OK; the default 100 ms avoids that race.
         let decision = link.with_auto_recovery_gate(phone, |allowed| {
             if !allowed {
                 return StartDecision::Skip("speech or call still active");
