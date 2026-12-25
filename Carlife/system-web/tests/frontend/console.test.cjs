@@ -670,7 +670,7 @@ test('original duplex and HUD keep empty POST bodies, recording still downloads 
 
 test('hangup recovery settings hot-reload without restart and last recovery status is displayed',async()=>{
   const base = require('./config-fixture.cjs');
-  const recovery = {source:'hangup',mode:'borrow',delay_ms:1000,result:'ok',main_audio:'ControllerHas',error:null,at_ms:5000};
+  const recovery = {source:'hangup',mode:'borrow',delay_ms:100,result:'ok',main_audio:'ControllerHas',error:null,at_ms:5000};
   const h = pageHarness('carlife',async(url,options)=>{
     if (url==='/system/api/status') return reply(systemStatus);
     if (url==='/carlife/api/status') return reply({...carlifeStatus,uptime_ms:12000,sections:{...carlifeStatus.sections,main_audio_recovery:recovery}});
@@ -679,8 +679,8 @@ test('hangup recovery settings hot-reload without restart and last recovery stat
   });
   await h.settle();
   const byId = h.doc.getElementById;
-  assert.equal(byId('hangup-saved').textContent,'Borrow（借还） · 1000 ms');
-  assert.match(byId('main-audio-recovery').textContent,/成功 \(ok\).*自动 \(hangup\).*borrow.*1000 ms/);
+  assert.equal(byId('hangup-saved').textContent,'Borrow（借还） · 100 ms');
+  assert.match(byId('main-audio-recovery').textContent,/成功 \(ok\).*自动 \(hangup\).*borrow.*100 ms/);
   assert.match(byId('main-audio-recovery-detail').textContent,/ControllerHas.*启动后 5\.0 秒（7 秒前）/);
   const fields = Object.fromEntries(h.doc.querySelectorAll('[data-path]').map(input=>[input.dataset.path,input]));
   fields['hangup_recovery.mode'].value = 'take';

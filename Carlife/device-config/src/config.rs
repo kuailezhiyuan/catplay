@@ -103,7 +103,7 @@ impl Default for HangupRecoveryConfig {
     fn default() -> Self {
         Self {
             mode: HangupRecoveryMode::Borrow,
-            delay_ms: 1000,
+            delay_ms: 100,
         }
     }
 }

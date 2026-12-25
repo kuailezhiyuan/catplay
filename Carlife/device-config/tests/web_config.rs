@@ -25,7 +25,7 @@ fn defaults_example_and_latency_units_match_contract() {
     assert_eq!(config.telephony_mode, TelephonyMode::Auto);
     assert_eq!(config.siri_reply_channel, SiriReplyChannel::Auto);
     assert_eq!(config.hangup_recovery.mode, HangupRecoveryMode::Borrow);
-    assert_eq!(config.hangup_recovery.delay_ms, 1000);
+    assert_eq!(config.hangup_recovery.delay_ms, 100);
     assert_eq!(serde_json::to_value(&config).unwrap().get("debug_mode"), None);
     let example: Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
     assert!(example == config);
@@ -301,7 +301,7 @@ fn hangup_recovery_defaults_validates_and_hot_reloads() {
     assert_eq!(legacy_toml.hangup_recovery, HangupRecoveryConfig::default());
     let legacy_json: Config = serde_json::from_str("{}").unwrap();
     assert_eq!(legacy_json.hangup_recovery.mode, HangupRecoveryMode::Borrow);
-    assert_eq!(legacy_json.hangup_recovery.delay_ms, 1000);
+    assert_eq!(legacy_json.hangup_recovery.delay_ms, 100);
     assert!(toml::from_str::<Config>("[hangup_recovery]\nunknown = 1\n").is_err());
 
     let applied = Config::default();
@@ -310,7 +310,7 @@ fn hangup_recovery_defaults_validates_and_hot_reloads() {
         ("borrow", HangupRecoveryMode::Borrow),
         ("take", HangupRecoveryMode::Take),
     ] {
-        for delay_ms in [0, 1000, 5000] {
+        for delay_ms in [0, 100, 1000, 5000] {
             let mut next = applied.clone();
             next.hangup_recovery = HangupRecoveryConfig { mode, delay_ms };
             next.validate(true).unwrap();
