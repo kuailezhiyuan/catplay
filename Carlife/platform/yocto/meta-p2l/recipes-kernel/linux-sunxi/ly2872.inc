@@ -4,6 +4,7 @@ FILESEXTRAPATHS:prepend := "${P2L_PLATFORM_DIR}/kernel:${P2L_PLATFORM_DIR}/boot:
 SRC_URI:append = " \
     file://linux-7.2.7-v851s.config \
     file://p2l-usb.fragment \
+    file://p2l-usb-audio.fragment \
     file://ly2872-led.fragment \
     file://dts/sun8i-v851s-p2l-common.dtsi \
     file://dts/sun8i-v851s-${MACHINE}.dts \
@@ -30,6 +31,7 @@ RRECOMMENDS:${KERNEL_PACKAGE_NAME}-base = ""
 P2L_BOARD_FRAGMENTS = "\
     ${UNPACKDIR}/linux-7.2.7-v851s.config \
     ${UNPACKDIR}/p2l-usb.fragment \
+    ${UNPACKDIR}/p2l-usb-audio.fragment \
     ${UNPACKDIR}/ly2872-led.fragment \
     ${UNPACKDIR}/ly2872-reboot.fragment \
 "
@@ -60,7 +62,8 @@ P2L_BT_REQUIRED_OPTS:ly8952 = "BT_HCIUART_H4 BT_HCIUART_AIC"
 # that the common p2l-check.py export checks do not cover.
 do_compile:prepend() {
     for option in KERNEL_GZIP THUMB2_KERNEL BLK_DEV_RAM EROFS_FS_ZIP_ZSTD \
-        SPI_SUN6I SPI_LY2872_LED SERIAL_EARLYCON USB_MUSB_SUNXI ${P2L_BT_REQUIRED_OPTS}; do
+        SPI_SUN6I SPI_LY2872_LED SERIAL_EARLYCON USB_MUSB_SUNXI \
+        SOUND SND SND_PCM SND_USB SND_USB_AUDIO ${P2L_BT_REQUIRED_OPTS}; do
         grep -Fxq "CONFIG_$option=y" "${B}/.config" || bbfatal "${MACHINE} requires CONFIG_$option=y"
     done
     grep -Fxq "# CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED is not set" "${B}/.config" || \

@@ -225,6 +225,19 @@ async fn interrupted_ch4_call_keeps_first_samples_after_siri() {
 }
 #[path = "duplex_ch3_ch5.rs"]
 mod duplex_ch3_ch5;
+async fn expect_profile_mismatch_disconnect(h: &mut Hu) {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while let Some(msg) = h.peer.try_next().await {
+            assert_ne!(
+                msg.service_type,
+                id::NAVI_TTS_INIT,
+                "late mismatching channel must not switch an active turn"
+            );
+        }
+    })
+    .await
+    .expect("MD session disconnects on profile mismatch after Ready");
+}
 #[tokio::test]
 async fn late_honda_identification_does_not_switch_an_open_siri_turn() {
     let link = CarManager::new(ch5_config());
@@ -240,11 +253,7 @@ async fn late_honda_identification_does_not_switch_an_open_siri_turn() {
     h.peer
         .send(id::HU_STATISTIC_INFO, b"\x22\x0820772104")
         .await;
-    h.peer.expect(id::MD_AUTHEN_RESULT).await;
-    h.reply().await;
-    h.mode(SpeechMode::None);
-    h.drive();
-    h.peer.expect(id::VR_STOP).await;
+    expect_profile_mismatch_disconnect(&mut h).await;
 }
 #[tokio::test]
 async fn auto_channel_freezes_ch4_turn_when_honda_identifies_mid_turn() {
@@ -264,33 +273,7 @@ async fn auto_channel_freezes_ch4_turn_when_honda_identifies_mid_turn() {
     h.listen(5).await;
 
     h.peer.send(id::HU_STATISTIC_INFO, b"\x22\x0820772104").await;
-    h.peer.expect(id::MD_AUTHEN_RESULT).await;
-    assert_eq!(h.link.assistant_mode(), AssistantMode::VrHalfDuplex);
-
-    // The active turn stays on Ch4 TtsHalfDuplex even though the global mode flipped to VrHalfDuplex.
-    h.mode(Speaking);
-    h.link.push_speech(5, &[131; 320]);
-    h.link.stop_speech(5, true);
-    h.drive();
-    h.peer.expect(id::MIC_RECORD_END).await;
-    h.peer.expect(id::MODULE_STATUS).await;
-    h.drive();
-    let init = h.peer.expect(id::NAVI_TTS_INIT).await;
-    assert!(!init.body.is_empty());
-    h.peer.expect(id::NAVI_TTS_DATA).await;
-    assert!(h.link.arbiter().voice().speech.ch4_finished);
-    siri_ch4_tail::next_tts(&mut h, id::NAVI_TTS_END).await;
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while h.link.arbiter().voice().speech.turn_mode.is_some() {
-            h.link.arbiter().changed().await;
-        }
-    })
-    .await
-    .expect("turn_mode cleared after Ch4 Finish");
-
-    // The next turn adopts VrHalfDuplex.
-    h.listen(5).await;
-    h.reply().await;
+    expect_profile_mismatch_disconnect(&mut h).await;
 }
 #[tokio::test]
 async fn auto_channel_freezes_ch5_turn_when_channel_switches_to_generic_mid_turn() {
@@ -299,33 +282,7 @@ async fn auto_channel_freezes_ch5_turn_when_channel_switches_to_generic_mid_turn
     h.listen(5).await;
 
     h.peer.send(id::HU_STATISTIC_INFO, b"\x22\x0820062100").await;
-    h.peer.expect(id::MD_AUTHEN_RESULT).await;
-    assert_eq!(h.link.assistant_mode(), AssistantMode::TtsHalfDuplex);
-
-    // The active turn stays on Ch5 VrHalfDuplex and sends Reply (not ReplyAt).
-    h.reply().await;
-    h.mode(SpeechMode::None);
-    h.drive();
-    h.expect_vr_release().await;
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while h.link.arbiter().voice().speech.turn_mode.is_some() {
-            h.link.arbiter().changed().await;
-        }
-    })
-    .await
-    .expect("turn_mode cleared after Ch5 End");
-
-    // The next turn adopts TtsHalfDuplex.
-    h.listen(5).await;
-    h.mode(Speaking);
-    h.link.push_speech(5, &[131; 320]);
-    h.link.stop_speech(5, true);
-    h.drive();
-    h.peer.expect(id::MIC_RECORD_END).await;
-    h.peer.expect(id::MODULE_STATUS).await;
-    h.drive();
-    h.peer.expect(id::NAVI_TTS_INIT).await;
-    h.peer.expect(id::NAVI_TTS_DATA).await;
+    expect_profile_mismatch_disconnect(&mut h).await;
 }
 #[tokio::test]
 async fn honda_siri_keeps_its_turn_when_the_same_channel_is_reported_again() {
@@ -474,13 +431,16 @@ async fn active_navigation_ends_before_siri_opens_the_microphone() {
     let events = trace["events"].as_array().unwrap();
     for name in [
         "navi.format",
-        "navi.ended",
         "assistant.command",
         "assistant.changed",
         "NAVI_TTS_END",
     ] {
         assert!(events.iter().any(|e| e["event"] == name), "{name}: {trace}");
     }
+    assert!(
+        !events.iter().any(|e| e["event"] == "navi.ended"),
+        "Siri takeover must not pre-send Navi::Ended: {trace}"
+    );
     for name in ["audio.first", "audio.last"] {
         for path in ["Navi", "Tts"] {
             assert!(
@@ -858,4 +818,66 @@ async fn hu_reconnect_preserves_active_phone_call_for_hangup_vr_recovery() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn listen_without_recorder_request_does_not_preempt_navigation() {
+    let mut h = Hu::configured(ch5_config()).await;
+    let d = h.peer.monitor.diagnostics().clone();
+    d.set_debug(true);
+    let (mut nav, mut samples) = h.player(8, Role::Nav, 16000);
+    samples.write(&[13; 320]);
+    nav.on_event(AudioPlayerEvent::Start);
+    h.peer.expect(id::NAVI_TTS_DATA).await;
+
+    // Entering Listen without any recorder request does not enqueue AssistantCommand::Start.
+    h.link.open_speech(1, 5, PcmFormat::MICROPHONE);
+    h.mode(Listen);
+    h.drive();
+
+    assert!(!h.link.owns_voice(SIRI));
+    assert!(!h.link.recording());
+    assert!(h.link.arbiter().voice().prompt_writer.is_some());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), h.peer.expect(id::NAVI_TTS_END))
+            .await
+            .is_err()
+    );
+    let trace = d.timeline_snapshot();
+    assert!(!trace["events"].as_array().unwrap().iter().any(|e| e["event"] == "navi.ended"));
+    drop(nav);
+}
+
+#[tokio::test]
+async fn full_command_queue_preserves_navigation_until_siri_start_fits() {
+    let mut h = Hu::configured(ch5_config()).await;
+    let (mut nav, mut samples) = h.player(8, Role::Nav, 16000);
+    samples.write(&[13; 320]);
+    nav.on_event(AudioPlayerEvent::Start);
+    h.peer.expect(id::NAVI_TTS_DATA).await;
+
+    // Saturate the bounded HostCommand queue before triggering Siri Start.
+    let session = h.link.session().unwrap();
+    while session.try_send(HostCommand::PhoneActive(false)).is_ok() {}
+
+    h.link.open_speech(1, 5, PcmFormat::MICROPHONE);
+    h.mode(Listen);
+    h.link.speech_microphone(5, Some(&mut [0; 160]));
+    h.drive();
+
+    assert!(!h.link.owns_voice(SIRI));
+    assert!(h.link.arbiter().voice().prompt_writer.is_some());
+    assert!(h.link.arbiter().voice().retry.is_some());
+
+    // Once MD drains the queue, retrying drive() queues Start and drops the local prompt producer.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !h.link.owns_voice(SIRI) {
+        assert!(tokio::time::Instant::now() < deadline, "timed out retrying Siri Start");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        h.drive();
+    }
+    assert!(h.link.arbiter().voice().prompt_writer.is_none());
+    h.peer.expect(id::NAVI_TTS_END).await;
+    h.peer.expect(id::MIC_RECOG_START).await;
+    drop(nav);
 }

@@ -586,3 +586,37 @@ fn navi_rejected_short_packet_advances_pts_without_replaying_samples() {
     assert!(matches!(messages[1], Packet::Ended { timestamp_ms: 365 }));
     accounting(writer.stats());
 }
+
+#[test]
+fn custom_output_media_passes_44100_stereo_through_without_resampling() {
+    let fmt_44k = PcmFormat {
+        sample_rate: 44_100,
+        channels: 2,
+        sample_bits: 16,
+    };
+    let tx = Output::default();
+    let tx_cb = tx.clone();
+    let mut writer = PcmWriter::new_with_output(
+        move |packet| {
+            tx_cb.lock().unwrap().packets.push(packet);
+            Ok(())
+        },
+        Role::Media,
+        fmt_44k,
+        fmt_44k,
+    )
+    .unwrap();
+    assert_eq!(writer.output_format(), fmt_44k);
+    assert_eq!(format(&drain(&tx).pop().unwrap()), fmt_44k);
+    let samples: Vec<i16> = (0..2048).map(|i| ((i * 17) as i16).wrapping_sub(1234)).collect();
+    let report = writer.push(&samples).unwrap();
+    assert_eq!(report.accepted_samples, 2048);
+    assert_eq!(report.output_samples, 2048);
+    assert_eq!(report.buffered_samples, 0);
+    let packet = drain(&tx).pop().unwrap();
+    assert_eq!(data(&packet).len(), 4096);
+    assert_eq!(pcm(&packet), samples);
+    writer.finish().unwrap();
+    assert!(matches!(drain(&tx).pop().unwrap(), Packet::Ended { timestamp_ms: 23 }));
+    accounting(writer.stats());
+}

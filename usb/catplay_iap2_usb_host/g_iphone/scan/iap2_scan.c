@@ -81,9 +81,6 @@ static bool match_accessory_usb_device(struct usb_device *udev,
                                        struct accessory_match *match)
 {
     struct usb_host_config *cfg;
-    bool has_iap2 = false;
-    bool has_ncm_ctrl = false;
-    bool has_ncm_data = false;
     int i;
 
     if (!udev->actconfig)
@@ -102,26 +99,26 @@ static bool match_accessory_usb_device(struct usb_device *udev,
         if (desc->bInterfaceClass == 0xFF &&
             desc->bInterfaceSubClass == 0xF0 &&
             desc->bInterfaceProtocol == 0x00) {
-            has_iap2 = true;
             match->iap2_ifnum = desc->bInterfaceNumber;
         }
 
         if (desc->bInterfaceClass == 0x02 &&
             desc->bInterfaceSubClass == 0x0D) {
-            has_ncm_ctrl = true;
             match->ncm_ifnum = desc->bInterfaceNumber;
         }
 
         if (desc->bInterfaceClass == 0x0A &&
             desc->bInterfaceSubClass == 0x00) {
-            has_ncm_data = true;
             match->ncm_data_ifnum = desc->bInterfaceNumber;
         }
     }
 
-    return has_iap2 && has_ncm_ctrl && has_ncm_data &&
-           match->iap2_ifnum >= 0 && match->ncm_ifnum >= 0 &&
-           match->ncm_data_ifnum >= 0;
+    if (match->ncm_ifnum < 0 || match->ncm_data_ifnum < 0) {
+        match->ncm_ifnum = -1;
+        match->ncm_data_ifnum = -1;
+    }
+
+    return match->iap2_ifnum >= 0;
 }
 
 struct accessory_search {
@@ -317,17 +314,18 @@ static int wait_for_bound_drivers(struct usb_interface *iap2_intf,
         struct usb_interface *intf;
         const char *module_name;
         const char *driver_name;
-    } targets[2] = {
+    } targets[] = {
         { iap2_intf, IAP2_DRIVER_NAME, IAP2_DRIVER_NAME },
         { ncm_intf, NCM_DRIVER_NAME, NCM_DRIVER_NAME },
     };
+    const int target_count = ncm_intf ? ARRAY_SIZE(targets) : 1;
     int ret = 0;
     int i;
 
     init_completion(&group.done);
     group.pending = 0;
 
-    for (i = 0; i < ARRAY_SIZE(targets); i++) {
+    for (i = 0; i < target_count; i++) {
         INIT_LIST_HEAD(&waits[i].node);
         waits[i].dev = &targets[i].intf->dev;
         waits[i].driver_name = targets[i].driver_name;
@@ -348,7 +346,7 @@ static int wait_for_bound_drivers(struct usb_interface *iap2_intf,
         goto out_remove_waits;
     }
 
-    for (i = 0; i < ARRAY_SIZE(targets); i++) {
+    for (i = 0; i < target_count; i++) {
         ret = ensure_driver_bound(targets[i].intf,
                                   targets[i].module_name,
                                   targets[i].driver_name);
@@ -373,12 +371,12 @@ static int wait_for_bound_drivers(struct usb_interface *iap2_intf,
         dev_info(&iap2_intf->dev,
                  "iap2_acc_probe_accessory: drivers bound iap2_if=%d ncm_if=%d\n",
                  iap2_intf->cur_altsetting->desc.bInterfaceNumber,
-                 ncm_intf->cur_altsetting->desc.bInterfaceNumber);
+                 ncm_intf ? ncm_intf->cur_altsetting->desc.bInterfaceNumber : -1);
 
     bus_unregister_notifier(iap2_intf->dev.bus, &bind_nb);
 
 out_remove_waits:
-    for (i = 0; i < ARRAY_SIZE(waits); i++)
+    for (i = 0; i < target_count; i++)
         bind_wait_remove(&waits[i]);
 
     return ret;
@@ -474,15 +472,17 @@ static struct usbnet *find_ncm_usbnet(struct accessory_match *match)
 static struct iap2_acc_accessory *iap2_acc_build_accessory(struct accessory_match *match,
                                                            struct usb_interface *iap2_intf)
 {
-    struct usbnet *usbnet;
+    struct usbnet *usbnet = NULL;
     struct iap2_acc_accessory *acc;
     int len;
     int ret;
 
-    usbnet = find_ncm_usbnet(match);
-    if (!usbnet) {
-        pr_info("iap2_acc_probe_accessory: build_accessory missing usbnet\n");
-        return ERR_PTR(-ENODEV);
+    if (match->ncm_ifnum >= 0) {
+        usbnet = find_ncm_usbnet(match);
+        if (!usbnet) {
+            pr_info("iap2_acc_probe_accessory: build_accessory missing usbnet\n");
+            return ERR_PTR(-ENODEV);
+        }
     }
 
     acc = kzalloc(sizeof(*acc), GFP_KERNEL);
@@ -505,12 +505,14 @@ static struct iap2_acc_accessory *iap2_acc_build_accessory(struct accessory_matc
     if (len < 0)
         acc->product[0] = '\0';
 
-    strscpy(acc->ifname, netdev_name(usbnet->net), sizeof(acc->ifname));
+    if (usbnet)
+        strscpy(acc->ifname, netdev_name(usbnet->net), sizeof(acc->ifname));
     ret = iap2_find_devnode(iap2_intf, acc->iap2_devnode,
                             sizeof(acc->iap2_devnode));
     if (ret) {
         pr_info("iap2_acc_probe_accessory: failed to find iAP2 devnode: %d\n",
                 ret);
+        usb_put_dev(acc->udev);
         kfree(acc);
         return ERR_PTR(ret);
     }
@@ -848,8 +850,9 @@ struct iap2_acc_accessory *iap2_acc_probe_accessory(void)
     }
 
     iap2_intf = usb_ifnum_to_if(match.udev, match.iap2_ifnum);
-    ncm_intf = usb_ifnum_to_if(match.udev, match.ncm_ifnum);
-    if (!iap2_intf || !ncm_intf) {
+    ncm_intf = (match.ncm_ifnum >= 0) ?
+        usb_ifnum_to_if(match.udev, match.ncm_ifnum) : NULL;
+    if (!iap2_intf || (match.ncm_ifnum >= 0 && !ncm_intf)) {
         pr_info("iap2_acc_probe_accessory: missing interfaces iap2=%px ncm=%px\n",
                 iap2_intf, ncm_intf);
         usb_put_dev(match.udev);
@@ -875,24 +878,25 @@ struct iap2_acc_accessory *iap2_acc_probe_accessory(void)
 
     acc = iap2_acc_build_accessory(&match, iap2_intf);
     usb_put_dev(match.udev);
-    if (!IS_ERR(acc)) {
-        ret = iap2_acc_track_accessory(acc);
-        if (ret) {
-            if (ret == -EEXIST) {
-                mutex_lock(&iap2_acc_lock);
-                track = iap2_acc_find_track_by_udev_locked(acc->udev);
-                if (track) {
-                    struct iap2_acc_accessory *shared = iap2_acc_get_locked(track->acc);
+    if (IS_ERR(acc))
+        return acc;
 
-                    mutex_unlock(&iap2_acc_lock);
-                    iap2_acc_put_accessory(acc);
-                    return shared;
-                }
+    ret = iap2_acc_track_accessory(acc);
+    if (ret) {
+        if (ret == -EEXIST) {
+            mutex_lock(&iap2_acc_lock);
+            track = iap2_acc_find_track_by_udev_locked(acc->udev);
+            if (track) {
+                struct iap2_acc_accessory *shared = iap2_acc_get_locked(track->acc);
+
                 mutex_unlock(&iap2_acc_lock);
+                iap2_acc_put_accessory(acc);
+                return shared;
             }
-            iap2_acc_put_accessory(acc);
-            return ERR_PTR(ret);
+            mutex_unlock(&iap2_acc_lock);
         }
+        iap2_acc_put_accessory(acc);
+        return ERR_PTR(ret);
     }
 
     ret = iap2_acc_publish(acc);

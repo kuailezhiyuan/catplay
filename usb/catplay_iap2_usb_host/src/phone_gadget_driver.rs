@@ -19,6 +19,15 @@ fn read_as_string(path: &str) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&fs::read(path)?).trim().to_string())
 }
 
+fn parse_optional_ifname(raw: String) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 fn verify_function(udc: &str, path: &str) -> GadgetResult<()> {
     let function = read_as_string(path).map_err(|e| GadgetError::FailedUdcStatusCheck(e.into()))?;
     let function = function.trim();
@@ -185,7 +194,7 @@ impl PhoneGadgetDriver {
                 pid: Self::get_iap2_product_id(device_name)?,
                 manufacturer: Self::get_iap2_manufacturer(device_name)?,
                 product: Self::get_iap2_product(device_name)?,
-                ncm: Some(Self::get_iap2_ifname(device_name)?),
+                ncm: parse_optional_ifname(Self::get_iap2_ifname(device_name)?),
             }),
             _ => GadgetStatus::Error(format!("unexpected g_iphone status: {}", status.trim()).into()),
         })
@@ -353,5 +362,18 @@ impl Drop for PhoneGadgetDriver {
         if self.ownership {
             let _ = self.unregister();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_optional_ifname;
+
+    #[test]
+    fn parse_optional_ifname_maps_empty_or_whitespace_to_none() {
+        assert_eq!(parse_optional_ifname(String::new()), None);
+        assert_eq!(parse_optional_ifname("  \n\t".into()), None);
+        assert_eq!(parse_optional_ifname("usb0".into()), Some("usb0".into()));
+        assert_eq!(parse_optional_ifname(" usb0\n".into()), Some("usb0".into()));
     }
 }

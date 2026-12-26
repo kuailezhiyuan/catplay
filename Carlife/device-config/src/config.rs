@@ -67,6 +67,48 @@ impl From<MainAudioRecoveryAction> for HangupRecoveryMode {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum NativeMediaAudioRoute {
+    #[default]
+    UsbAudio,
+    CarlifeCh3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NativeMediaConfig {
+    pub audio_route: NativeMediaAudioRoute,
+    pub artwork_enabled: bool,
+    pub lyric_filter_credits: bool,
+    pub lyric_marquee: bool,
+    pub lyric_marquee_width: u16,
+}
+
+impl Default for NativeMediaConfig {
+    fn default() -> Self {
+        Self {
+            audio_route: NativeMediaAudioRoute::UsbAudio,
+            artwork_enabled: true,
+            lyric_filter_credits: true,
+            lyric_marquee: true,
+            lyric_marquee_width: 16,
+        }
+    }
+}
+
+impl NativeMediaConfig {
+    pub const MIN_MARQUEE_WIDTH: u16 = 8;
+    pub const MAX_MARQUEE_WIDTH: u16 = 32;
+
+    fn validate(&self) -> AppResult<()> {
+        if !(Self::MIN_MARQUEE_WIDTH..=Self::MAX_MARQUEE_WIDTH).contains(&self.lyric_marquee_width) {
+            return Err("native_media.lyric_marquee_width must be 8–32 characters".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HangupRecoveryMode {
     Off,
     #[default]
@@ -228,6 +270,7 @@ pub struct Config {
     pub telephony_mode: TelephonyMode,
     pub siri_reply_channel: SiriReplyChannel,
     pub hangup_recovery: HangupRecoveryConfig,
+    pub native_media: NativeMediaConfig,
     pub mic_after_tips_ms: u32,
     #[serde(rename = "nav_hangover_ms", skip_serializing, deserialize_with = "legacy_ms")]
     pub legacy_nav_hangover_ms: (),
@@ -250,6 +293,7 @@ impl Default for Config {
             telephony_mode: TelephonyMode::default(),
             siri_reply_channel: SiriReplyChannel::default(),
             hangup_recovery: HangupRecoveryConfig::default(),
+            native_media: NativeMediaConfig::default(),
             mic_after_tips_ms: 0,
             legacy_nav_hangover_ms: (),
             ch4_sample_rate: 16000,
@@ -265,6 +309,7 @@ impl Config {
     pub fn validate(&self, ram_only: bool) -> AppResult<()> {
         self.playback.validate(self.telephony_mode)?;
         self.hangup_recovery.validate()?;
+        self.native_media.validate()?;
         if self.ssid.is_empty() || self.ssid.len() > 32 || self.ssid.chars().any(char::is_control) {
             return Err("ssid must contain 1–32 UTF-8 bytes without control characters".into());
         }
@@ -332,6 +377,10 @@ impl Config {
             wifi_channel: self.wifi_channel,
             telephony_mode: self.telephony_mode,
             hangup_recovery: self.hangup_recovery,
+            native_media: NativeMediaConfig {
+                audio_route: applied.native_media.audio_route,
+                ..self.native_media
+            },
             ..applied.clone()
         };
         self != &comparable
@@ -367,7 +416,12 @@ impl Config {
 
     /// Delete pairing files after the ingress owner has stopped all live writers.
     pub fn erase_pairing_files(&self, ram_only: bool) -> AppResult<()> {
-        for name in ["homekit_rx_db.bin", "homekit_tx_db.bin", "catplay_last_connect.txt"] {
+        for name in [
+            "homekit_rx_db.bin",
+            "homekit_tx_db.bin",
+            "catplay_last_connect.txt",
+            "carlife-channel",
+        ] {
             crate::storage::remove_if_exists(&self.persist_dir.join(name), ram_only)?;
         }
         Ok(())

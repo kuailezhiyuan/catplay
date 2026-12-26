@@ -695,3 +695,116 @@ test('hangup recovery settings hot-reload without restart and last recovery stat
   assert.doesNotMatch(byId('notice').textContent,/重启/);
   assert.deepEqual(h.errors,[]);
 });
+
+test('persistent USB mode switch works on system page without hot-switching',async()=>{
+  let mode = {available: true, persist_ready: true, current_mode: 'aoa', saved_mode: 'aoa', requires_reboot: false};
+  const h = pageHarness('system', async (url, options) => {
+    if (url === '/system/api/status') return reply({...systemStatus, usb_mode: mode});
+    if (url === '/system/api/usb-mode') {
+      const target = JSON.parse(options.body).mode;
+      mode = {...mode, saved_mode: target, requires_reboot: mode.current_mode !== target};
+      return reply(mode);
+    }
+    return reply('');
+  });
+  await h.settle();
+  const byId = h.doc.getElementById;
+  const buttons = Object.fromEntries(h.doc.querySelectorAll('[data-usb-mode]').map(b => [b.dataset.usbMode, b]));
+  assert.equal(buttons.aoa.disabled, true);
+  assert.equal(buttons.iphone.disabled, false);
+  assert.equal(byId('usb-mode-badge').textContent, 'Android AOA');
+  await buttons.iphone.click();
+  assert.equal(buttons.iphone.disabled, true);
+  assert.equal(buttons.aoa.disabled, false);
+  assert.equal(byId('usb-mode-badge').textContent, '待重启切换');
+  assert.match(byId('usb-mode-saved').textContent, /模拟 iPhone.*待重启生效/);
+  assert.match(byId('notice').textContent, /下次开机生效，当前连接保持不变/);
+  assert.deepEqual(
+    h.calls.filter(([, o]) => o?.method === 'POST').map(([u, o]) => [u, o.body]),
+    [['/system/api/usb-mode', '{"mode":"iphone"}']]
+  );
+  assert.deepEqual(h.errors, []);
+});
+
+test('iPhone EA probe page shows read-only mode linking to system page, renders literal text, and calls USB probes',async()=>{
+  const xss = '<img src=x onerror=alert(1)>';
+  let baseProbe = {
+    available: true, persist_ready: true, current_mode: 'aoa', saved_mode: 'aoa',
+    requires_reboot: false, active: false,
+    role: '4100000.usb-role-switch: device', gadget_status: null, iap2_devnode: null,
+    asound_cards: null, log_tail: `ready ${xss}`, usb_output: null
+  };
+  const diagHtml = fs.readFileSync(path.join(assets, 'diagnostics.html'), 'utf8');
+  assert.doesNotMatch(diagHtml, /data-usb-mode=/);
+  assert.doesNotMatch(diagHtml, /data-usb-mode-reboot/);
+  assert.match(diagHtml, /href="\/system\/">系统管理<\/a>/);
+  const h = pageHarness('diagnostics', async (url, options) => {
+    if (url === '/system/api/diagnostics/status') return reply({active: false, sources: [], iphone_probe: baseProbe});
+    if (url === '/system/api/iphone-probe/status') return reply(baseProbe);
+    if (url === '/system/api/iphone-probe/usb') return reply({ok: true, action: JSON.parse(options.body).action, output: `USB_OUT ${xss}`});
+    return reply('');
+  });
+  await h.settle();
+  const byId = h.doc.getElementById;
+  const probeButtons = Object.fromEntries(h.doc.querySelectorAll('[data-iphone-probe]').map(b => [b.dataset.iphoneProbe, b]));
+  assert.equal(byId('iphone-probe-log').textContent, `ready ${xss}`);
+  assert.equal(probeButtons.lsusb.disabled, true);
+  baseProbe = {...baseProbe, current_mode: 'iphone', saved_mode: 'iphone', requires_reboot: false};
+  await probeButtons.refresh.click();
+  assert.equal(probeButtons.lsusb.disabled, false);
+  assert.equal(probeButtons.tone.disabled, false);
+  await probeButtons.lsusb.click();
+  assert.equal(byId('iphone-probe-usb').textContent, `USB_OUT ${xss}`);
+  await probeButtons.tone.click();
+  assert.deepEqual(
+    h.calls.filter(([, o]) => o?.method === 'POST').map(([u, o]) => [u, o.body]),
+    [
+      ['/system/api/iphone-probe/usb', '{"action":"lsusb"}'],
+      ['/system/api/iphone-probe/usb', '{"action":"tone"}']
+    ]
+  );
+  assert.deepEqual(h.errors, []);
+});
+
+test('native media switches hot-reload and audio_route change requests restart',async()=>{
+  const base = require('./config-fixture.cjs');
+  const h = pageHarness('carlife', async (url, options) => {
+    if (url === '/system/api/status') return reply(systemStatus);
+    if (url === '/carlife/api/status') return reply({...carlifeStatus, sections: {...carlifeStatus.sections, native_media: {applied_audio_route: 'usb_audio'}}});
+    assert.equal(url, '/carlife/api/config');
+    if (options?.method === 'POST') {
+      const body = JSON.parse(options.body);
+      return reply({config: body, requires_restart: body.native_media.audio_route !== base.native_media.audio_route});
+    }
+    return reply(base);
+  });
+  await h.settle();
+  const byId = h.doc.getElementById;
+  const fields = Object.fromEntries(h.doc.querySelectorAll('[data-path]').map(input => [input.dataset.path, input]));
+  assert.equal(byId('native-media-route-applied').textContent, 'USB 声卡');
+  assert.equal(fields['native_media.artwork_enabled'].checked, true);
+  assert.equal(fields['native_media.lyric_filter_credits'].checked, true);
+  assert.equal(fields['native_media.lyric_marquee'].checked, true);
+  assert.equal(fields['native_media.lyric_marquee_width'].value, 16);
+
+  fields['native_media.artwork_enabled'].checked = false;
+  fields['native_media.lyric_marquee'].checked = false;
+  fields['native_media.lyric_marquee_width'].value = '22';
+  await byId('config-form').handlers.submit({preventDefault(){}});
+  let posts = h.calls.filter(([, o]) => o?.method === 'POST');
+  assert.deepEqual(JSON.parse(posts[0][1].body).native_media, {
+    audio_route: 'usb_audio', artwork_enabled: false, lyric_filter_credits: true, lyric_marquee: false, lyric_marquee_width: 22
+  });
+  assert.match(byId('notice').textContent, /立即热生效/);
+  assert.doesNotMatch(byId('notice').textContent, /重启/);
+
+  fields['native_media.audio_route'].value = 'carlife_ch3';
+  byId('config-form').handlers.input();
+  assert.match(byId('native-media-help').textContent, /Android AOA 完全一致/);
+  await byId('config-form').handlers.submit({preventDefault(){}});
+  posts = h.calls.filter(([, o]) => o?.method === 'POST');
+  assert.equal(JSON.parse(posts[1][1].body).native_media.audio_route, 'carlife_ch3');
+  assert.match(byId('notice').textContent, /重启主程序/);
+  assert.equal(byId('restart-app-inline').disabled, false);
+  assert.deepEqual(h.errors, []);
+});

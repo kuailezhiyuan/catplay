@@ -1,11 +1,228 @@
 //! Keep source replacement and submission under the same lock. A retired iAP2
 //! callback cannot publish after its replacement clears the previous phone.
+use crate::carlife_output::native_bridge::{NativeNowPlaying, NativePlaybackStatus};
 use crate::proxy_rpc::car_manager::CarManager;
 use crate::{AppResult, proxy_rpc::metadata_mapping::MetadataAdapter};
+use catplay_csm::msg::{NowPlayingUpdate, PlaybackStatus};
 use openlife_md::{HostCommand, HostNavigation, NowPlaying, SessionHandle};
 use serde_json::json;
 use std::{sync::MutexGuard, time::Instant};
 use tokio::sync::mpsc::error::TrySendError;
+
+#[derive(Default)]
+pub(crate) struct NativeNowPlayingState {
+    pid: Option<u64>,
+    title: Option<String>,
+    last_real_title: Option<String>,
+    filter_credits: bool,
+    artist: Option<String>,
+    album: Option<String>,
+    app_name: Option<String>,
+    app_bundle_id: Option<String>,
+    duration_ms: Option<u32>,
+    elapsed_ms: Option<u32>,
+    phone_status: NativePlaybackStatus,
+    phone_speed: u16,
+    alsa_playing: bool,
+    last_published: Option<NativeNowPlaying>,
+}
+
+/// 33 credit roles matching XingGeCarLife's `CarLifeLyricText.creditRoles`.
+const CREDIT_ROLES: &[&str] = &[
+    "作词", "作曲", "编曲", "制作人", "制作", "出品", "混音", "母带", "监制", "统筹",
+    "配唱", "和声", "录音", "吉他", "贝斯", "鼓", "键盘", "弦乐", "管乐", "音乐制作",
+    "Lyrics", "Composer", "Composed", "Written", "Produced", "Producer", "Arranger",
+    "Arranged", "Mixing", "Mixed", "Mastering", "Recording", "Vocals",
+];
+
+pub(crate) fn is_credits_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    for &role in CREDIT_ROLES {
+        let rest = if role.is_ascii() {
+            let Some(prefix) = trimmed.get(..role.len()) else { continue };
+            if !prefix.eq_ignore_ascii_case(role) {
+                continue;
+            }
+            &trimmed[role.len()..]
+        } else {
+            let Some(rest) = trimmed.strip_prefix(role) else { continue };
+            rest
+        };
+        let rest = rest.trim_start();
+        if rest.starts_with(':') || rest.starts_with('：') {
+            return true;
+        }
+        if role.is_ascii()
+            && let Some(after_by) = rest.get(..3)
+            && after_by.eq_ignore_ascii_case("by ")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+impl NativeNowPlayingState {
+    pub(crate) fn with_filter_credits(filter_credits: bool) -> Self {
+        Self {
+            filter_credits,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn set_filter_credits(&mut self, enabled: bool) -> Option<NativeNowPlaying> {
+        if self.filter_credits == enabled {
+            return None;
+        }
+        self.filter_credits = enabled;
+        self.take_publishable(false)
+    }
+
+    pub(crate) fn update_from_csm(&mut self, update: &NowPlayingUpdate) -> Option<NativeNowPlaying> {
+        if let Some(item) = update.media_item_attributes.as_ref() {
+            if let Some(pid) = item.media_item_persistent_identifier {
+                if self.pid.is_some() && self.pid != Some(pid) {
+                    self.title = None;
+                    self.last_real_title = None;
+                    self.artist = None;
+                    self.album = None;
+                    self.duration_ms = None;
+                    self.elapsed_ms = None;
+                }
+                self.pid = Some(pid);
+            }
+            if let Some(title) = item.media_item_title.as_ref() {
+                if !title.is_empty() && !is_credits_line(title) {
+                    self.last_real_title = Some(title.clone());
+                }
+                self.title = Some(title.clone());
+            }
+            if let Some(artist) = item.media_item_artist.as_ref() {
+                self.artist = Some(artist.clone());
+            }
+            if let Some(album) = item.media_item_album_title.as_ref() {
+                self.album = Some(album.clone());
+            }
+            if let Some(duration) = item.media_item_playback_duration_in_milliseconds {
+                self.duration_ms = Some(duration);
+            }
+        }
+        if let Some(playback) = update.playback_attributes.as_ref() {
+            if let Some(elapsed) = playback.playback_elapsed_time_in_milliseconds {
+                self.elapsed_ms = Some(elapsed);
+            }
+            if let Some(app_name) = playback.playback_app_name.as_ref() {
+                self.app_name = Some(app_name.clone());
+            }
+            if let Some(bundle_id) = playback.playback_app_bundle_id.as_ref() {
+                self.app_bundle_id = Some(bundle_id.clone());
+            }
+            if let Some(status) = playback.playback_status {
+                self.phone_status = match status {
+                    PlaybackStatus::Playing | PlaybackStatus::SeekForward | PlaybackStatus::SeekBackward => NativePlaybackStatus::Playing,
+                    PlaybackStatus::Paused => NativePlaybackStatus::Paused,
+                    PlaybackStatus::Stopped => NativePlaybackStatus::Stopped,
+                };
+            }
+            if let Some(speed) = playback.playback_speed {
+                self.phone_speed = speed;
+            }
+        }
+        self.take_publishable(false)
+    }
+
+    pub(crate) fn set_alsa_playing(&mut self, playing: bool) -> Option<NativeNowPlaying> {
+        self.alsa_playing = playing;
+        self.take_publishable(true)
+    }
+
+    pub(crate) fn clear_phone(&mut self) -> Option<NativeNowPlaying> {
+        self.pid = None;
+        self.title = None;
+        self.last_real_title = None;
+        self.artist = None;
+        self.album = None;
+        self.app_name = None;
+        self.app_bundle_id = None;
+        self.duration_ms = None;
+        self.elapsed_ms = None;
+        self.phone_status = NativePlaybackStatus::Stopped;
+        self.phone_speed = 0;
+        self.take_publishable(true)
+    }
+
+    fn effective_title(&self) -> Option<String> {
+        let raw = self.title.as_deref();
+        if self.filter_credits
+            && raw.is_some_and(is_credits_line)
+            && let Some(held) = self.last_real_title.as_ref()
+        {
+            return Some(held.clone());
+        }
+        raw.map(str::to_owned)
+    }
+
+    pub(crate) fn snapshot(&self) -> NativeNowPlaying {
+        let effective = self.effective_title();
+        if self.alsa_playing {
+            let title = effective
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| Some("CarPlay".into()));
+            let app_name = self
+                .app_name
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| Some("CarPlay".into()));
+            NativeNowPlaying {
+                pid: self.pid.filter(|&p| p != 0).or(Some(1)),
+                title,
+                artist: self.artist.clone(),
+                album: self.album.clone(),
+                app_name,
+                app_bundle_id: self.app_bundle_id.clone(),
+                duration_ms: self.duration_ms,
+                elapsed_ms: self.elapsed_ms,
+                playback_status: NativePlaybackStatus::Playing,
+                playback_speed: if self.phone_speed > 0 { self.phone_speed } else { 100 },
+                alsa_active: true,
+            }
+        } else {
+            let playback_status = if self.phone_status == NativePlaybackStatus::Paused {
+                NativePlaybackStatus::Paused
+            } else {
+                NativePlaybackStatus::Stopped
+            };
+            NativeNowPlaying {
+                pid: self.pid,
+                title: effective,
+                artist: self.artist.clone(),
+                album: self.album.clone(),
+                app_name: self.app_name.clone(),
+                app_bundle_id: self.app_bundle_id.clone(),
+                duration_ms: self.duration_ms,
+                elapsed_ms: self.elapsed_ms,
+                playback_status,
+                playback_speed: 0,
+                alsa_active: false,
+            }
+        }
+    }
+
+    fn take_publishable(&mut self, force: bool) -> Option<NativeNowPlaying> {
+        let next = self.snapshot();
+        if !force && self.last_published.as_ref() == Some(&next) {
+            return None;
+        }
+        self.last_published = Some(next.clone());
+        Some(next)
+    }
+}
 
 // Only the current route and its latest card can follow a withdrawal.
 // Retries belong to the original HU command queue.
@@ -182,8 +399,13 @@ impl Metadata {
             return;
         }
         self.navigation(link, HostNavigation::SourceChanged, reason);
-        for item in self.adapter.reset() {
-            self.playing(link, item);
+        let reset = self.adapter.reset();
+        if link.native_usb() {
+            link.reset_native_now_playing();
+        } else {
+            for item in reset {
+                self.playing(link, item);
+            }
         }
         self.active = false;
         self.epoch += 1;
@@ -264,3 +486,60 @@ impl CarManager {
 #[cfg(test)]
 #[path = "../../tests/phone_metadata.rs"]
 mod tests;
+
+#[cfg(test)]
+mod lyric_filter_tests {
+    use super::*;
+    use catplay_csm::msg::NowPlayingUpdateMediaItemAttributes;
+
+    fn title_update(pid: u64, title: &str) -> NowPlayingUpdate {
+        NowPlayingUpdate {
+            media_item_attributes: Some(NowPlayingUpdateMediaItemAttributes {
+                media_item_persistent_identifier: Some(pid),
+                media_item_title: Some(title.into()),
+                ..Default::default()
+            }),
+            playback_attributes: None,
+        }
+    }
+
+    #[test]
+    fn credits_filter_skips_roles_without_false_positives_and_toggles_live() {
+        for line in [
+            "作词: Christina Perri/David hodges",
+            "作曲：周杰伦",
+            "编曲 : 张佳添",
+            "制作人: Alexandra Patsavas",
+            "Lyrics: John Doe",
+            "Produced by Max Martin",
+        ] {
+            assert!(is_credits_line(line), "expected credits line: {line}");
+        }
+        for line in ["鼓楼", "吉他手", "盛夏的果实", "A Thousand Years", ""] {
+            assert!(!is_credits_line(line), "unexpected credits match: {line}");
+        }
+
+        let mut state = NativeNowPlayingState::with_filter_credits(true);
+        // No previous real lyric yet -> keep credits line so card is not blank.
+        let s = state.update_from_csm(&title_update(1, "作词: A")).unwrap();
+        assert_eq!(s.title.as_deref(), Some("作词: A"));
+
+        let s = state.update_from_csm(&title_update(1, "也许放弃 才能靠近你")).unwrap();
+        assert_eq!(s.title.as_deref(), Some("也许放弃 才能靠近你"));
+
+        // Credits line now holds the previous real lyric.
+        assert!(state.update_from_csm(&title_update(1, "编曲 : 张佳添")).is_none());
+        assert_eq!(state.snapshot().title.as_deref(), Some("也许放弃 才能靠近你"));
+
+        // Turning the switch off immediately exposes the raw title.
+        let s = state.set_filter_credits(false).unwrap();
+        assert_eq!(s.title.as_deref(), Some("编曲 : 张佳添"));
+        // Turning it back on holds the previous real lyric again.
+        let s = state.set_filter_credits(true).unwrap();
+        assert_eq!(s.title.as_deref(), Some("也许放弃 才能靠近你"));
+
+        // PID change clears held real lyric.
+        let s = state.update_from_csm(&title_update(2, "作曲: B")).unwrap();
+        assert_eq!(s.title.as_deref(), Some("作曲: B"));
+    }
+}

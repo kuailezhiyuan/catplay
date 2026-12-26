@@ -4,6 +4,7 @@ mod config;
 #[cfg(feature = "output-carplay")]
 mod cp_output_manager;
 mod homekit_manager;
+mod iphone_probe;
 mod main_init;
 mod mfi_manager;
 #[cfg(feature = "output-carplay")]
@@ -19,6 +20,7 @@ pub use config::*;
 #[cfg(feature = "output-carplay")]
 pub use cp_output_manager::*;
 pub use homekit_manager::*;
+pub use iphone_probe::run_iphone_probe;
 pub use main_init::*;
 pub use mfi_manager::*;
 #[cfg(feature = "output-carplay")]

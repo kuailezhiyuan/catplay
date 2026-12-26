@@ -43,12 +43,28 @@ fn selected_route(selection: CallMode, overridden: bool) -> serde_json::Value {
 
 #[derive(Clone)]
 pub(crate) struct Host {
+    pub native_usb: bool,
     pub link: CarManager,
     pub shared: AirPlayServerShared,
     pub monitor: Monitor,
 }
 impl Delegate for Host {
     fn mobile_identity(&self, machine: &Machine) -> proto::MobileIdentity {
+        if self.native_usb {
+            return proto::MobileIdentity {
+                device: proto::DeviceInfo {
+                    os: "iOS".into(),
+                    brand: "Apple".into(),
+                    model: "iPhone".into(),
+                    bt_address: machine.bt_address.clone(),
+                    ..Default::default()
+                },
+                manufacturer: "Apple".into(),
+                sdk: "1".into(),
+                carlife_version: "2.0".into(),
+                carlife_type: 1,
+            };
+        }
         proto::MobileIdentity {
             device: proto::DeviceInfo {
                 os: "Android".into(),
@@ -66,23 +82,27 @@ impl Delegate for Host {
     }
     fn behavior(&self) -> Box<dyn SessionBehavior> {
         let link = self.link.clone();
-        Box::new(
-            ProfileBehavior::new(Subscriptions {
-                navigation: true,
-                media: true,
-            })
-            .with_audio_config(move |audio| {
-                audio.assistant = match link.config().siri_reply_channel {
-                    SiriReplyChannel::Auto => audio.assistant,
-                    SiriReplyChannel::Ch5 => AssistantMode::VrHalfDuplex,
-                    SiriReplyChannel::Ch4 => AssistantMode::TtsHalfDuplex,
-                    SiriReplyChannel::Ch5Duplex => AssistantMode::VrFullDuplex,
-                };
-                if let Some(mode) = link.admitted_call_mode() {
-                    audio.call = mode;
-                }
-            }),
-        )
+        let profile = ProfileBehavior::new(Subscriptions {
+            navigation: true,
+            media: true,
+        })
+        .with_cached_channel(link.cached_channel().as_deref())
+        .with_audio_config(move |audio| {
+            audio.assistant = match link.config().siri_reply_channel {
+                SiriReplyChannel::Auto => audio.assistant,
+                SiriReplyChannel::Ch5 => AssistantMode::VrHalfDuplex,
+                SiriReplyChannel::Ch4 => AssistantMode::TtsHalfDuplex,
+                SiriReplyChannel::Ch5Duplex => AssistantMode::VrFullDuplex,
+            };
+            if let Some(mode) = link.admitted_call_mode() {
+                audio.call = mode;
+            }
+        });
+        if self.native_usb && self.link.native_usb() {
+            Box::new(super::native_profile::NativeProfile(profile))
+        } else {
+            Box::new(profile)
+        }
     }
     fn assistant_changed(&self, state: Option<openlife_md::AssistantState>) {
         self.link.timeline("MD->app","assistant.changed",||json!({"state":state.map(|s|json!({"mode":format!("{:?}",s.mode),"microphone":s.microphone_active,"reply":s.reply_active}))}));
@@ -123,6 +143,9 @@ impl Delegate for Host {
         self.link.0.trace.reset_handshake();
     }
     fn session(&self, up: bool) {
+        if self.native_usb {
+            println!("[CarLife] native session up={up}");
+        }
         self.link
             .timeline("MD->app", "session.ready", || json!({"up":up}));
         if up {
@@ -140,6 +163,9 @@ impl Delegate for Host {
             .emit(json!({"event":"carlife_session","up":up}));
     }
     fn screen_named(&self, width: u32, height: u32, fps: u32) {
+        if self.native_usb {
+            println!("[CarLife] native video init {width}x{height} at {fps} fps");
+        }
         self.link.0.video_ready.store(true, Ordering::Release);
         self.link.arbiter().wake();
         self.monitor
@@ -158,8 +184,7 @@ impl Delegate for Host {
         ChannelEntry::default()
     }
     fn channel_id(&self, channel: Option<&str>) {
-        self.link
-            .set_channel_assistant_mode(openlife_profiles::resolve(channel).audio.assistant);
+        self.link.set_channel_id(channel, &self.monitor);
         self.monitor
             .emit(json!({"event":"carlife_channel","channel":channel}));
     }
@@ -177,6 +202,22 @@ impl link::Location for Host {
 impl link::Input for Host {
     fn panel_input(&self, input: PanelInput) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send + '_>> {
         use crate::proxy_rpc::car_to_iphone::Event;
+        if self.link.native_usb()
+            && matches!(
+                input,
+                PanelInput::Command(
+                    Command::Play | Command::Pause | Command::PlayPause | Command::Next | Command::Prev
+                )
+            )
+        {
+            let PanelInput::Command(code) = input else {
+                unreachable!()
+            };
+            self.link.timeline("HU->app", "carlife_media_key_ignored", || {
+                json!({"command": format!("{code:?}")})
+            });
+            return Box::pin(std::future::ready(Ok(())));
+        }
         let event = match input {
             PanelInput::Touch(touch) => Event::Touch(touch.contacts().to_vec()),
             PanelInput::VoiceKey(active) => Event::VoiceKey { active },

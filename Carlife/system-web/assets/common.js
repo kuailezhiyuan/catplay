@@ -106,7 +106,7 @@
   if (typeof module !== 'undefined' && module.exports) module.exports = exported;
   if (!root.document) return;
   const doc = root.document, byId = id => doc.getElementById(id), page = doc.body.dataset.page;
-  let system = null, systemOnline = false, systemBusy = false, appOnline = false, appBusy = false, huReady = false, config = null, collection = null, diagOnline = false, diagBusy = false, lastLive = null;
+  let system = null, systemOnline = false, systemBusy = false, appOnline = false, appBusy = false, huReady = false, config = null, collection = null, diagOnline = false, diagBusy = false, lastLive = null, probeState = null, probeBusy = false;
   const absent = '未提供';
   const callLabel = {
     auto:'自动（跟随车机）', duplex_ch5:'CH5 VR 全双工', duplex_ch3_ch5:'CH3 MEDIA + CH5 MIC',
@@ -114,6 +114,8 @@
   };
   const siriLabel = {auto:'自动（跟随车型）',ch5:'CH5 VR 半双工',ch4:'CH5 → CH4 TTS 半双工',ch5_duplex:'CH5 VR 全双工'};
   const hangupModeLabel = {off:'关闭',borrow:'Borrow（借还）',take:'Take（抢占后释放）'};
+  const nativeRouteLabel = {usb_audio:'USB 声卡',carlife_ch3:'CarLife CH3 通道（同 AOA）'};
+  const usbModeLabel = {aoa:'Android AOA（默认）',iphone:'模拟 iPhone（原生 CarLife）'};
   const show = (id, value) => { const node = byId(id); if (node) node.textContent = value == null ? absent : String(value); };
   const json = value => value == null ? '尚无数据' : JSON.stringify(value, null, 2);
   const bool = value => value == null ? absent : value ? '是' : '否';
@@ -123,7 +125,7 @@
   function failure(context, error) { report(context, error); notice(`${context}：${errorText(error)}`, 'bad'); }
   function badge(id, text, tone) { show(id, text); if (byId(id)) byId(id).dataset.tone = tone; }
   function gates() {
-    updateDisabled(doc.querySelectorAll('[data-system]'), {available: systemOnline, busy: systemBusy});
+    updateDisabled(doc.querySelectorAll('[data-system]'), {available: systemOnline, busy: systemBusy || probeBusy});
     for (const button of doc.querySelectorAll('[data-system-action]')) {
       if (button.dataset.systemAction === 'start' && ['running','stopping'].includes(system?.app?.state)) button.disabled = true;
       if (button.dataset.systemAction === 'stop' && system?.app?.state === 'stopped') button.disabled = true;
@@ -133,9 +135,30 @@
     if (!appOnline) {
       show('siri-applied', '无法确认');
       show('call-active', '无法确认');
+      show('native-media-route-applied', '无法确认');
     }
     for (const button of doc.querySelectorAll('[data-collection]')) button.disabled = !diagOnline || diagBusy || (button.dataset.collection === 'stop' ? !collection?.active : Boolean(collection?.active));
     if (byId('mark')) byId('mark').disabled = !diagOnline || diagBusy;
+    const modeSource = page === 'system' ? system?.usb_mode : page === 'diagnostics' ? probeState : null;
+    const modeOnline = page === 'system' ? systemOnline : page === 'diagnostics' ? diagOnline : false;
+    const modeBusy = systemBusy || probeBusy;
+    for (const button of doc.querySelectorAll('[data-usb-mode]')) {
+      const target = button.dataset.usbMode;
+      button.disabled = !modeOnline || modeBusy || !modeSource || !modeSource.persist_ready
+        || (target === 'iphone' && !modeSource.available)
+        || modeSource.saved_mode === target;
+      button.setAttribute('aria-busy', String(modeBusy));
+    }
+    for (const button of doc.querySelectorAll('[data-usb-mode-reboot]')) {
+      button.disabled = !modeOnline || modeBusy || !modeSource?.requires_reboot;
+      button.setAttribute('aria-busy', String(modeBusy));
+    }
+    for (const button of doc.querySelectorAll('[data-iphone-probe]')) {
+      const action = button.dataset.iphoneProbe;
+      if (action === 'refresh') button.disabled = !diagOnline || probeBusy;
+      else button.disabled = !diagOnline || probeBusy || !probeState?.available || probeState.current_mode !== 'iphone';
+      button.setAttribute('aria-busy', String(probeBusy));
+    }
   }
   function renderIdentity(device) {
     for (const [id, key] of [['current-name','current_name'],['device-id','device_id'],['serial','serial'],['hostname','hostname'],['factory-mac','factory_mac']]) show(id, device?.[key]);
@@ -151,6 +174,7 @@
       badge('app-badge', label, tone); show('app-state', label);
       show('app-reason', value.app_error || (value.app ? `PID：${value.app.pid ?? absent} · 上次退出码：${value.app.last_exit == null ? absent : value.app.last_exit === -1 ? '尚无退出记录' : json(value.app.last_exit)}` : '主程序状态不可用，不能据此判定已经崩溃。'));
       renderIdentity(value.device);
+      if (value.usb_mode && typeof value.usb_mode === 'object') renderUsbModeSummary(value.usb_mode);
       show('system-updated', `最后更新：${now()}`);
       show('system-uptime', value.system?.uptime_seconds == null ? absent : `${Math.floor(value.system.uptime_seconds / 3600)} 小时 ${Math.floor(value.system.uptime_seconds / 60) % 60} 分钟`);
       for (const [id,key] of [['firmware','firmware'],['kernel','kernel'],['boot-id','boot_id']]) show(id, value.system?.[key]);
@@ -246,6 +270,8 @@
     const stage = sections.connection_ui?.state;
     show('phone-state', ({waiting:'等待手机连接',connecting:'手机连接中',pairing:'等待配对确认',phone:'手机投屏通道已打开'})[stage] || `阶段：${stage ?? absent}`);
     show('hu-state', sections.carlife?.state ?? (sections.carlife?.attached === false ? '未连接车机' : absent));
+    show('hu-channel', sections.carlife_channel?.current || '未上报');
+    show('hu-channel-cached', sections.carlife_channel?.cached || '暂无缓存');
     const transport = sections.carlife_transport;
     show('transport-state', transport?.mode === 'usb' ? `USB AOA · 发送 ${transport.tx_frames ?? absent} 帧 / 接收 ${transport.rx_frames ?? absent} 帧` : transport?.mode === 'tcp' ? `TCP 联调 · 发送 ${transport.sent ?? absent} / 接收 ${transport.received ?? absent}` : '传输状态未提供');
     for (const [id,value] of [['video-frames',sections.carlife?.video_frames],['video-fps',sections.carlife?.video_queued_fps],['video-rejected',sections.video_queue?.rejected],['video-idr',bool(sections.video_queue?.awaiting_idr)],['mic-requested',bool(sections.microphone?.requested)],['mic-written',bool(sections.microphone?.start_written)],['mic-queue',sections.microphone?.queued_samples],['mic-silence',sections.microphone?.silence_samples]]) show(id,value);
@@ -278,6 +304,8 @@
       const call = sections.call;
       show('call-active', call ? `${callLabel[call.mode]}（${call.overridden ? '手动' : '自动'}）` : '未在通话');
       show('siri-applied', siriLabel[sections.configuration?.applied_siri_reply_channel]);
+      const liveMedia = sections.native_media;
+      show('native-media-route-applied', liveMedia ? (nativeRouteLabel[liveMedia.applied_audio_route] ?? liveMedia.applied_audio_route) : absent);
       lastLive = now(); show('carlife-updated', `最后更新：${lastLive} · 本页成功读取时间`);
     }
     else show('carlife-updated', `陈旧快照 · 快照所属启动后 ${snapshot.updated_monotonic_ms == null ? '未知' : (snapshot.updated_monotonic_ms / 1000).toFixed(1)} 秒保存 · 不是实时状态`);
@@ -310,6 +338,15 @@
     show('call-saved', callLabel[value.telephony_mode]);
     show('siri-saved', siriLabel[value.siri_reply_channel]);
     if (value.hangup_recovery) show('hangup-saved', `${hangupModeLabel[value.hangup_recovery.mode] ?? value.hangup_recovery.mode} · ${value.hangup_recovery.delay_ms} ms`);
+    if (value.native_media) {
+      const nm = value.native_media;
+      show('native-media-saved', [
+        nativeRouteLabel[nm.audio_route] ?? nm.audio_route,
+        `封面${nm.artwork_enabled ? '开' : '关'}`,
+        `过滤制作信息${nm.lyric_filter_credits ? '开' : '关'}`,
+        `歌词滚动${nm.lyric_marquee ? `开(${nm.lyric_marquee_width}字)` : '关'}`,
+      ].join(' · '));
+    }
     show('persist-dir', value.persist_dir);
     config = value;
   }
@@ -333,10 +370,15 @@
     borrow:'挂断后等待设定延迟，若无通话且 Siri 空闲，执行 BorrowMainAudio → UnborrowMainAudio。保存后立即热生效。',
     take:'挂断后等待设定延迟，若无通话且 Siri 空闲，执行 TakeMainAudio → UntakeMainAudio。保存后立即热生效。'
   };
+  const nativeMediaHelp = {
+    usb_audio:'将 CarPlay 音乐直接写入车机 USB 声卡（走「USB 音源」），不占 CarLife CH3，支持封面、歌词与方向盘切歌。',
+    carlife_ch3:'将 CarPlay 音乐走 CarLife CH3 通道，行为与 Android AOA 完全一致（不启 USB 声卡、不转发 iAP2 封面/歌词）。'
+  };
   function updateAudioFields() {
     show('siri-help', siriHelp[fields.siri_reply_channel.value]);
     show('telephony-help', callHelp[fields.telephony_mode.value]);
     if (fields['hangup_recovery.mode']) show('hangup-help', hangupHelp[fields['hangup_recovery.mode'].value]);
+    if (fields['native_media.audio_route']) show('native-media-help', nativeMediaHelp[fields['native_media.audio_route'].value]);
     const media = fields.telephony_mode.value === 'duplex_ch3_ch5';
     const voice = fields['playback.voice_buffer_ms'].value;
     fields['playback.nav_start_ms'].max = voice;
@@ -350,7 +392,8 @@
       for (const input of doc.querySelectorAll('[data-path]')) {
         const field = input.dataset.path.split('.').reduce((value,key) => value?.[key], value);
         if (field == null) throw new Error(`配置缺少字段：${input.dataset.path}`);
-        input.value = field;
+        if (input.type === 'checkbox') input.checked = Boolean(field);
+        else input.value = field;
       }
       updateAudioFields();
       showSavedConfig(value);
@@ -361,7 +404,7 @@
   if (byId('config-form')) byId('config-form').addEventListener('submit',async event => {
     event.preventDefault(); if (!appOnline || appBusy || !config) return;
     const replacement = JSON.parse(JSON.stringify(config));
-    for (const input of doc.querySelectorAll('[data-path]')) { const path = input.dataset.path.split('.'), key = path.pop(), parent = path.reduce((value,key) => value[key],replacement); parent[key] = input.type === 'number' || input.dataset.number ? Number(input.value) : input.value; }
+    for (const input of doc.querySelectorAll('[data-path]')) { const path = input.dataset.path.split('.'), key = path.pop(), parent = path.reduce((value,key) => value[key],replacement); parent[key] = input.type === 'checkbox' ? Boolean(input.checked) : (input.type === 'number' || input.dataset.number ? Number(input.value) : input.value); }
     appBusy = true; gates(); notice('正在保存 CarLife 配置…','warn');
     try {
       const result = await request('/carlife/api/config',replacement);
@@ -369,11 +412,20 @@
       const modeChanged = config.telephony_mode !== result.data.config.telephony_mode;
       const hangupChanged = config.hangup_recovery?.mode !== result.data.config.hangup_recovery?.mode
         || config.hangup_recovery?.delay_ms !== result.data.config.hangup_recovery?.delay_ms;
+      const oldMedia = config.native_media, newMedia = result.data.config.native_media;
+      const mediaRouteChanged = oldMedia?.audio_route !== newMedia?.audio_route;
+      const mediaHotChanged = oldMedia?.artwork_enabled !== newMedia?.artwork_enabled
+        || oldMedia?.lyric_filter_credits !== newMedia?.lyric_filter_credits
+        || oldMedia?.lyric_marquee !== newMedia?.lyric_marquee
+        || oldMedia?.lyric_marquee_width !== newMedia?.lyric_marquee_width;
       showSavedConfig(result.data.config);
       const parts = ['配置已保存。'];
       if (modeChanged) parts.push('通话模式从下次通话生效。');
       if (hangupChanged) parts.push('挂断后主音频恢复已立即热生效。');
-      if (result.data.requires_restart) parts.push('请到系统管理页重启主程序，使其他参数生效。');
+      if (mediaHotChanged) parts.push('媒体与歌词开关已立即热生效。');
+      if (mediaRouteChanged) parts.push('媒体音频通道请重启主程序后生效。');
+      if (result.data.requires_restart && !mediaRouteChanged) parts.push('请到系统管理页重启主程序，使其他参数生效。');
+      else if (result.data.requires_restart && mediaRouteChanged) parts.push('请到系统管理页重启主程序。');
       notice(parts.join(''));
     }
     catch (error) { failure('保存配置失败',error); }
@@ -508,8 +560,77 @@
     const list = byId('sources'); list.replaceChildren();
     if (!Array.isArray(value.sources) || !value.sources.length) { const item = doc.createElement('li'); item.textContent = '来源清单未提供，无法判断缺失或截断；下载包内清单可进一步核对。'; list.append(item); }
     else for (const source of value.sources) { const item = doc.createElement('li'), title = doc.createElement('strong'), state = doc.createElement('span'), reason = doc.createElement('small'); title.textContent = source.name; state.textContent = `${source.available ? '可用' : '缺失'}${source.truncated ? ' · 已截断' : ''}`; reason.textContent = source.error || (source.available ? '未报告读取错误' : '未提供缺失原因'); if (!source.available || source.truncated) state.className = 'danger-text'; item.append(title,state,reason); list.append(item); }
+    if (value.iphone_probe && typeof value.iphone_probe === 'object') renderIphoneProbe(value.iphone_probe);
     gates();
   }
+  function renderUsbModeSummary(mode) {
+    const prefix = page === 'system' ? 'usb-mode' : 'iphone-probe';
+    const current = usbModeLabel[mode.current_mode], saved = usbModeLabel[mode.saved_mode];
+    const badgeText = mode.requires_reboot ? '待重启切换' : mode.current_mode === 'iphone' ? '模拟 iPhone' : 'Android AOA';
+    badge(prefix + '-badge', badgeText, mode.requires_reboot ? 'warn' : 'good');
+    show(prefix + '-current', current);
+    show(prefix + '-saved', !mode.persist_ready ? '持久存储未就绪' : mode.requires_reboot ? `${saved}（待重启生效）` : saved);
+    if (page === 'system') show('usb-mode-channel', !mode.persist_ready ? '持久存储未就绪' : mode.cached_channel || '暂无缓存');
+    show(prefix + '-state', !mode.available ? '当前固件未安装探针工具' : mode.requires_reboot
+      ? `重启设备或重新插拔 USB 后切换到${saved}。`
+      : `当前运行：${current}`);
+  }
+  function renderIphoneProbe(value) {
+    if (!value || typeof value !== 'object') return;
+    probeState = value;
+    renderUsbModeSummary(value);
+    show('iphone-probe-role', value.role ?? '—');
+    show('iphone-probe-gadget', value.gadget_status ?? '—');
+    show('iphone-probe-iap2', value.iap2_devnode ?? '—');
+    show('iphone-probe-cards', value.asound_cards ?? '无声卡');
+    show('iphone-probe-log', value.log_tail || '暂无探针日志');
+    gates();
+  }
+  for (const button of doc.querySelectorAll('[data-usb-mode]')) button.addEventListener('click', async () => {
+    const mode = button.dataset.usbMode;
+    const online = page === 'system' ? systemOnline : diagOnline;
+    if (!online || systemBusy || probeBusy) return;
+    const label = usbModeLabel[mode] ?? mode;
+    probeBusy = true; gates(); notice(`正在保存 USB 模式为“${label}”…`, 'warn');
+    try {
+      const {data} = await request('/system/api/usb-mode', {mode}, {timeout: 8000});
+      if (page === 'system' && system) system.usb_mode = data;
+      if (page === 'diagnostics' && probeState) probeState = {...probeState, ...data};
+      renderUsbModeSummary(data);
+      notice(`已保存为“${usbModeLabel[data.saved_mode] ?? data.saved_mode}”。${data.requires_reboot ? '下次开机生效，当前连接保持不变。' : '当前已处于该模式。'}`);
+    } catch (error) { failure('保存 USB 模式失败', error); }
+    finally { probeBusy = false; gates(); }
+  });
+  for (const button of doc.querySelectorAll('[data-usb-mode-reboot]')) button.addEventListener('click', async () => {
+    const online = page === 'system' ? systemOnline : diagOnline;
+    if (!online || systemBusy || probeBusy) return;
+    await confirmedAction(confirmations.reboot, async () => {
+      probeBusy = true; gates(); notice('正在请求软件重启设备…', 'warn');
+      try {
+        await request('/system/api/reboot', {confirm: true}, {timeout: 12000});
+        notice('已受理软件重启，请等待盒子重新启动并重连热点后刷新页面确认新模式。', 'warn');
+      } catch (error) { failure('重启设备失败', error); }
+      finally { probeBusy = false; gates(); }
+    });
+  });
+  for (const button of doc.querySelectorAll('[data-iphone-probe]')) button.addEventListener('click', async () => {
+    const action = button.dataset.iphoneProbe;
+    if (button.disabled || probeBusy || !diagOnline) return;
+    probeBusy = true; gates();
+    try {
+      if (action === 'refresh') {
+        const {data} = await request('/system/api/iphone-probe/status');
+        renderIphoneProbe(data);
+      } else {
+        const labels = {lsusb: 'USB 描述符', 'audio-list': 'USB 声卡', tone: '440Hz 测试音'};
+        notice(`正在执行${labels[action] ?? action}…`, 'warn');
+        const {data} = await request('/system/api/iphone-probe/usb', {action}, {timeout: action === 'tone' ? 16000 : 10000});
+        show('iphone-probe-usb', data.output || '(无输出)');
+        notice(`${labels[action] ?? action}执行完成。${action === 'tone' ? '请确认刚才是否听到测试音。' : ''}`);
+      }
+    } catch (error) { failure(`探针操作失败（${action}）`, error); }
+    finally { probeBusy = false; gates(); }
+  });
   async function pollCollection() {
     try { renderCollection((await request('/system/api/diagnostics/status')).data); }
     catch (error) { report('读取采集状态失败',error); diagOnline = false; badge('collection-badge','状态不可用','warn'); show('collection-state','无法确认采集状态'); show('collection-error',errorText(error)); gates(); }

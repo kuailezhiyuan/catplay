@@ -1,4 +1,4 @@
-use crate::{State, diagnostics, helper, proxy, system_status, unavailable};
+use crate::{State, diagnostics, helper, iphone_probe, proxy, system_status, unavailable};
 use serde_json::{Value, json};
 use std::{
     io::{self, Read, Write},
@@ -399,12 +399,15 @@ fn route(state: &Arc<State>, request: &Request) -> Response {
                 );
                 let (app, app_error) = optional(helper::json(&state.config.app_helper, &["status"], &state.config), "app status");
                 let (snapshot, snapshot_error) = diagnostics::business_status(state);
+                let usb_mode = iphone_probe::usb_mode_status(state);
                 return Response::json(
                     200,
-                    json!({"device":device,"device_error":device_error,"app":app,"app_error":app_error,"system":system_status(),"services":{},"services_error":"no independent service-status helper provided","carlife_snapshot":snapshot,"snapshot_error":snapshot_error}),
+                    json!({"device":device,"device_error":device_error,"app":app,"app_error":app_error,"usb_mode":usb_mode,"system":system_status(),"services":{},"services_error":"no independent service-status helper provided","carlife_snapshot":snapshot,"snapshot_error":snapshot_error}),
                 );
             }
+            "/system/api/usb-mode" => return Response::json(200, iphone_probe::usb_mode_status(state)),
             "/system/api/diagnostics/status" => return Response::json(200, diagnostics::session_status(state)),
+            "/system/api/iphone-probe/status" => return Response::json(200, iphone_probe::status(state)),
             "/system/api/logs" | "/system/api/logs?source=app" | "/system/api/logs?source=system" | "/system/api/logs?source=kernel" => {
                 return Response {
                     status: 200,
@@ -455,6 +458,14 @@ fn route(state: &Arc<State>, request: &Request) -> Response {
                 200,
             )
         }
+        "/system/api/iphone-probe/usb" => match iphone_probe::usb(state, &body) {
+            Ok(value) => Response::json(200, value),
+            Err((status, error)) => Response::error(status, error),
+        },
+        "/system/api/usb-mode" => match iphone_probe::set_usb_mode(state, &body) {
+            Ok(value) => Response::json(200, value),
+            Err((status, error)) => Response::error(status, error),
+        },
         "/system/api/app/start" | "/system/api/app/stop" | "/system/api/app/restart" => helper_result(
             helper::json(
                 &state.config.app_helper,

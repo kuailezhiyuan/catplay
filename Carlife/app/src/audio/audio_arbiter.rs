@@ -24,7 +24,9 @@ use lycarplay_carlife_audio::{MicrophoneInput, PcmFormat, PcmWriter, Role as Pcm
 use media::Media;
 use mic::Mic;
 pub(super) use mic::RecorderRequest;
-use openlife_md::{AssistantCommand, AssistantMode, CallCommand, CallMode, HostCommand, Media as Music, Navi};
+use openlife_md::{AssistantCommand, AssistantMode, CallCommand, CallMode, HostCommand, Navi};
+#[cfg(test)]
+use openlife_md::Media as Music;
 use serde_json::json;
 use speech::{Phase, SIRI, Speech, drain_pcm};
 use std::{
@@ -515,6 +517,9 @@ impl CarManager {
             }),
         );
         drop(state);
+        if let Some(alsa) = self.usb_alsa_media() {
+            diagnostics.set_status("usb_alsa_media", alsa.status_json());
+        }
         for role in [Role::Media, Role::Nav, Role::Speech, Role::Telephony, Role::Alert] {
             let stats = self.audio(role);
             diagnostics.set_status(
@@ -541,17 +546,23 @@ impl Voice {
             || self.duplex.busy()
     }
 
-    fn end_prompt(&mut self, link: &CarManager, reason: &'static str) {
+    pub(super) fn drop_prompt(&mut self, link: &CarManager, reason: &'static str) {
         if self.owner != 0 && self.owner != SIRI {
             link.prompt_interrupted(reason);
-            link.sink().navi(Navi::Ended);
-            link.timeline("app->MD", "navi.ended", || json!({"reason":reason,"stage":"submitted"}));
             if let Some((role, writer)) = self.prompt_writer.take() {
                 link.audio(role)
                     .dropped
                     .fetch_add(writer.stats().buffered_samples as u64, Ordering::Relaxed);
             }
             self.owner = 0;
+        }
+    }
+
+    fn end_prompt(&mut self, link: &CarManager, reason: &'static str) {
+        if self.owner != 0 && self.owner != SIRI {
+            link.sink().navi(Navi::Ended);
+            link.timeline("app->MD", "navi.ended", || json!({"reason":reason,"stage":"submitted"}));
+            self.drop_prompt(link, reason);
         }
     }
 
@@ -609,11 +620,9 @@ impl Voice {
         if target {
             return self.drive_duplex(link);
         }
-        if self.speech.phase != Phase::Waiting && self.owner != SIRI && self.active_assistant_mode(link) != AssistantMode::VrFullDuplex {
-            self.end_prompt(link, "assistant");
-            self.owner = SIRI;
-        }
-        if self.owner == SIRI {
+        if self.owner == SIRI
+            || (self.speech.phase != Phase::Waiting && self.active_assistant_mode(link) != AssistantMode::VrFullDuplex)
+        {
             let target = if !negotiated {
                 Phase::Waiting
             } else if self.speech.listening() {
@@ -623,8 +632,16 @@ impl Voice {
             } else {
                 Phase::Waiting
             };
-            // MD serializes TTS_END before opening the mic, even during the navigation tail.
-            self.assistant(link, target)?;
+            if self.owner == SIRI || target != Phase::Waiting {
+                // Only drop the local prompt producer after Start is queued; MD ends Ch4 itself.
+                let result = self.assistant(link, target);
+                if self.speech.assistant != Phase::Waiting {
+                    self.owner = SIRI;
+                }
+                result?;
+            }
+        }
+        if self.owner == SIRI {
             if self.speech.phase == Phase::Waiting {
                 self.owner = 0;
             }

@@ -23,6 +23,16 @@ carlife_tcp_bind = "127.0.0.1"
 mode = "borrow"
 delay_ms = 100
 
+[native_media]
+# Only used in simulated iPhone mode.
+# "usb_audio" sends CarPlay music to the head unit USB sound card (with artwork/lyrics/HID controls).
+# "carlife_ch3" routes music over CarLife CH3 just like Android AOA. Changing audio_route requires app restart.
+audio_route = "usb_audio"
+artwork_enabled = true
+lyric_filter_credits = true
+lyric_marquee = true
+lyric_marquee_width = 16
+
 [audio_latencies_ms.media]
 input = 0
 output = 0

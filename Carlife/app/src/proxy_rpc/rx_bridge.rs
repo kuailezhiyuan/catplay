@@ -32,6 +32,7 @@ pub struct Receiver {
     config: Arc<Config>,
     mfi: catplay_mfi::MfiDeficeRef,
     bt_adapter: Option<String>,
+    media_rate_provider: Option<Arc<dyn Fn() -> Option<u32> + Send + Sync>>,
 }
 
 impl Receiver {
@@ -44,11 +45,17 @@ impl Receiver {
             config,
             session: None,
             bt_adapter: None,
+            media_rate_provider: None,
         }
     }
 
     pub fn with_bt_adapter(mut self, adapter: impl Into<String>) -> Self {
         self.bt_adapter = Some(adapter.into());
+        self
+    }
+
+    pub fn with_media_rate_provider(mut self, provider: impl Fn() -> Option<u32> + Send + Sync + 'static) -> Self {
+        self.media_rate_provider = Some(Arc::new(provider));
         self
     }
 
@@ -186,6 +193,19 @@ pub fn configure_info(info: &mut InfoMessageResponse, c: &Config, local_bt_mac: 
     .collect();
 }
 
+pub fn apply_media_sample_rate(info: &mut InfoMessageResponse, preferred_rate: Option<u32>) {
+    if preferred_rate != Some(44_100) {
+        return;
+    }
+    for entry in &mut info.audio_formats {
+        if entry.stream_type == StreamType::MainAudio && entry.audio_type == Some(AudioType::Media) {
+            entry.audio_output_formats = Some(AudioFormat::PCM_44100_STEREO);
+        } else if entry.stream_type == StreamType::MainHighAudio && entry.audio_type == Some(AudioType::Media) {
+            entry.audio_output_formats = Some(AudioFormat::AAC_LC_44100_STEREO);
+        }
+    }
+}
+
 #[async_trait]
 impl AirPlayReceiverSink for Receiver {
     fn configure_bonjour(&self, entry: &mut AirPlayBonjourEntry) {
@@ -229,10 +249,16 @@ impl AirPlayReceiverSink for Receiver {
             None
         };
         configure_info(info, &self.config, local_bt_mac.as_deref());
+        let preferred_rate = self.media_rate_provider.as_ref().and_then(|provider| provider());
+        apply_media_sample_rate(info, preferred_rate);
+        if preferred_rate == Some(44_100) {
+            log::info!("advertising 44.1 kHz CarPlay media formats to match USB audio sink");
+        }
         self.monitor
             .emit(json!({"event":"advertised_info", "source":"local_configuration_not_negotiation",
             "display":{"width":WIDTH,"height":HEIGHT,"max_fps":self.config.playback.max_video_fps},
             "audio_formats":format!("{:?}",info.audio_formats),
+            "media_preferred_rate":preferred_rate,
             "telephony":true,"startup_telephony_mode":self.config.telephony_mode,"nav_alt_audio":true,"siri_speech_duplex":true}));
     }
 

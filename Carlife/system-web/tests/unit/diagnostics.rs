@@ -14,6 +14,7 @@ fn state() -> (Arc<State>, PathBuf) {
     fs::create_dir_all(root.join("run/logs")).unwrap();
     let config = Config {
         runtime: root.join("run"),
+        persist_dir: root.join("persist"),
         diagnostics: root.join("persist"),
         dmesg: "/nonexistent/dmesg".into(),
         app_socket: root.join("app.sock"),

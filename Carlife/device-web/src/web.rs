@@ -1,6 +1,6 @@
 use crate::{
     AppResult,
-    config::{Config, HangupRecoveryConfig, MAX_CONFIG_BYTES, MainAudioRecoveryAction, TelephonyMode},
+    config::{Config, HangupRecoveryConfig, MAX_CONFIG_BYTES, MainAudioRecoveryAction, NativeMediaConfig, TelephonyMode},
     diagnostics::{Diagnostics, EXPORT_BUDGET},
 };
 use serde::Deserialize;
@@ -37,6 +37,7 @@ pub struct WebState {
     pub config: Arc<RwLock<Config>>,
     pub next_call: watch::Sender<TelephonyMode>,
     pub next_hangup_recovery: watch::Sender<HangupRecoveryConfig>,
+    pub next_native_media: watch::Sender<NativeMediaConfig>,
     pub config_path: PathBuf,
     pub ram_only: bool,
     pub diagnostics: Arc<Diagnostics>,
@@ -589,6 +590,7 @@ async fn route(request: &Request, state: &Arc<WebState>) -> HttpResult<Response>
             let config_state = state.config.clone();
             let next_call = state.next_call.clone();
             let next_hangup_recovery = state.next_hangup_recovery.clone();
+            let next_native_media = state.next_native_media.clone();
             let path = state.config_path.clone();
             let ram_only = state.ram_only;
             let result = tokio::task::spawn_blocking(move || -> HttpResult<(bool, Config)> {
@@ -605,6 +607,7 @@ async fn route(request: &Request, state: &Arc<WebState>) -> HttpResult<Response>
                 *guard = replacement.clone();
                 next_call.send_replace(replacement.telephony_mode);
                 next_hangup_recovery.send_replace(replacement.hangup_recovery);
+                next_native_media.send_replace(replacement.native_media);
                 Ok((changed, replacement))
             })
             .await
@@ -614,10 +617,10 @@ async fn route(request: &Request, state: &Arc<WebState>) -> HttpResult<Response>
                 .1
                 .network_requires_system_apply(&state.applied_config);
             let applied_network = json!({"ssid":state.applied_config.ssid,"iface":state.applied_config.iface,"wifi_channel":state.applied_config.wifi_channel});
-            state.diagnostics.set_status("configuration",json!({"requires_restart":restart_required,"network_requires_system_apply":network_requires_system_apply,"applied_network":applied_network,"network_source":"system-provided c2a Wi-Fi snapshot","live_fields":["telephony_mode","hangup_recovery"]}));
+            state.diagnostics.set_status("configuration",json!({"requires_restart":restart_required,"network_requires_system_apply":network_requires_system_apply,"applied_network":applied_network,"network_source":"system-provided c2a Wi-Fi snapshot","live_fields":["telephony_mode","hangup_recovery","native_media"]}));
             Response::json(
                 200,
-                &json!({"changed":result.0,"requires_restart":restart_required,"network_requires_system_apply":network_requires_system_apply,"applied_network":applied_network,"live_fields":["telephony_mode","hangup_recovery"],"config":web_config(&result.1)}),
+                &json!({"changed":result.0,"requires_restart":restart_required,"network_requires_system_apply":network_requires_system_apply,"applied_network":applied_network,"live_fields":["telephony_mode","hangup_recovery","native_media"],"config":web_config(&result.1)}),
             )
         }
         ("POST", "/api/restart") => {
@@ -642,6 +645,7 @@ async fn route(request: &Request, state: &Arc<WebState>) -> HttpResult<Response>
             let config_state = state.config.clone();
             let next_call = state.next_call.clone();
             let next_hangup_recovery = state.next_hangup_recovery.clone();
+            let next_native_media = state.next_native_media.clone();
             let path = state.config_path.clone();
             let ram_only = state.ram_only;
             let applied = state.applied_config.clone();
@@ -661,6 +665,7 @@ async fn route(request: &Request, state: &Arc<WebState>) -> HttpResult<Response>
                 *guard = config.clone();
                 next_call.send_replace(config.telephony_mode);
                 next_hangup_recovery.send_replace(config.hangup_recovery);
+                next_native_media.send_replace(config.native_media);
                 Ok(config)
             })
             .await

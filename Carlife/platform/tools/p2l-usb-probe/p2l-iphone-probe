@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+# modprobe loads the iAP2 dependencies from modules.dep.
+modprobe g_iphone
+exec /usr/bin/catplay_c2a --probe-iphone-ea --udc "$1" --open-ea

@@ -154,6 +154,9 @@ class BuiltImageTests(unittest.TestCase):
         if self.manifest["boot_chain"] == "spl":
             commands["p2l-reboot-fel"] = self.target("/usr/sbin/p2l-reboot-fel")
             self.assertTrue(commands["p2l-reboot-fel"].stat().st_mode & 0o111)
+        if self.manifest["business_application"]:
+            commands["p2l-usb-probe"] = self.target("/usr/sbin/p2l-usb-probe")
+            self.assertTrue(commands["p2l-usb-probe"].stat().st_mode & 0o111)
         queue = list(commands.values())
         checked = {}
         while queue:
@@ -213,6 +216,8 @@ class BuiltImageTests(unittest.TestCase):
             firmware[name] = {"bytes": size, "sha256": digest}
         release = self.manifest["kernel_release"]
         directory = self.target("/lib/modules/" + release)
+        if self.manifest["business_application"]:
+            required.update({"g_iphone.ko", "iap2_char.ko", "iap2_usb_bulk.ko", "iap2_scan.ko", "iap2_hid.ko"})
         modules = list(directory.rglob("*.ko"))
         self.assertTrue(required <= {path.name for path in modules})
         depmod = (directory / "modules.dep").read_text()
@@ -242,7 +247,29 @@ class BuiltImageTests(unittest.TestCase):
         self.assertFalse({"catplay", "lycarplay"} & packages)
         self.assertEqual(self.target("/etc/p2l/business").is_file(), "catplay-p2l" in packages)
         if "catplay-p2l" in packages:
-            self.assertTrue(self.target("/usr/bin/catplay_c2a").is_file())
+            probe = self.target("/usr/sbin/p2l-iphone-probe")
+            self.assertTrue(probe.stat().st_mode & 0o111)
+            self.assertEqual(probe.read_bytes(), (ROOT / "tools/p2l-usb-probe/p2l-iphone-probe").read_bytes())
+            otalib = self.target("/usr/bin/carlinkit_otalib")
+            self.assertTrue(otalib.stat().st_mode & 0o111)
+            self.assertEqual(otalib.read_bytes(), (ROOT / "tools/p2l-usb-probe/carlinkit-otalib").read_bytes())
+            self.assertIn(b"--probe-iphone-ea", self.target("/usr/bin/catplay_c2a").read_bytes())
+            self.assertIn(
+                'data-usb-mode="iphone"',
+                self.target("/usr/share/p2l/web/system.html").read_text(),
+            )
+            self.assertIn(
+                'data-path="native_media.audio_route"',
+                self.target("/usr/share/p2l/web/carlife.html").read_text(),
+            )
+            self.assertIn(
+                'href="/system/"',
+                self.target("/usr/share/p2l/web/diagnostics.html").read_text(),
+            )
+            script = self.target("/usr/share/p2l/web/common.js").read_text()
+            self.assertIn("/system/api/usb-mode", script)
+            self.assertNotIn("/system/api/iphone-probe/start", script)
+            self.assertNotIn("/system/api/iphone-probe/stop", script)
             self.assertIn("[Policy]\nAutoEnable = false", self.target("/etc/p2l/bluetooth-main.conf").read_text())
             installed = json.loads(self.target("/usr/share/p2l/application-source.json").read_text())
             self.assertEqual(installed, self.manifest["business_application"]["source_snapshot"])
