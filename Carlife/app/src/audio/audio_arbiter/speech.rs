@@ -364,8 +364,9 @@ impl Voice {
             .fetch_add(dropped as u64, Ordering::Relaxed);
     }
 
-    pub(super) fn start_assistant(&mut self, link: &CarManager, microphone: bool) -> AppResult<()> {
+    pub(super) fn start_assistant(&mut self, link: &CarManager, microphone: bool, reason: &'static str) -> AppResult<()> {
         link.send_command(HostCommand::Assistant(AssistantCommand::Start { microphone }))?;
+        self.drop_prompt(link, reason);
         self.speech.turn_mode.get_or_insert_with(|| link.assistant_mode());
         self.speech.ch4_finished = false;
         self.mic.recording = microphone;
@@ -390,7 +391,7 @@ impl Voice {
             return self.end_assistant(link);
         }
         if self.speech.assistant == Phase::Waiting {
-            self.start_assistant(link, next == Phase::Listen)?;
+            self.start_assistant(link, next == Phase::Listen, "assistant")?;
             // Start and Reply can be separated by FIFO backpressure.
             self.speech.assistant = Phase::Listen;
         }

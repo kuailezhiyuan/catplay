@@ -55,6 +55,8 @@ class PersistentBootTests(unittest.TestCase):
         for source, target in (("/bin/busybox", "busybox"),
                                ("/usr/sbin/p2l-persist-init", "p2l-persist-init"),
                                ("/usr/sbin/p2l-device", "p2l-device"),
+                               ("/usr/sbin/p2l-iphone-probe", "p2l-iphone-probe"),
+                               ("/usr/bin/catplay_c2a", "catplay_c2a"),
                                ("/usr/libexec/bluetooth/bluetoothd", "bluetoothd"),
                                ("/usr/bin/p2l-system-web", "p2l-system-web")):
             script = script.replace(source, str(self.bin / target))
@@ -110,6 +112,43 @@ class PersistentBootTests(unittest.TestCase):
         result = self.run_script("p2l-service", "bluetooth")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.commands()[-1][0], "bluetoothd")
+
+    def test_usb_mode_is_latched_before_services_start(self):
+        self.business()
+        for tool in ("p2l-iphone-probe", "catplay_c2a"):
+            (self.bin / tool).symlink_to(self.bin / "dispatch")
+        saved = self.root / "persist/p2l/usb-mode"
+        saved.parent.mkdir()
+        saved.write_text("iphone\n")
+        marker = self.root / "run/p2l/iphone-mode"
+
+        def power_cycle():
+            # The fixture only writes to /run and /var across boots.
+            for name in ("run", "var"):
+                shutil.rmtree(self.root / name)
+            self.assert_recovery_init(self.run_script("p2l-init"))
+
+        self.assert_recovery_init(self.run_script("p2l-init"))
+        self.assertTrue(marker.is_file())
+        power_cycle()
+        self.assertTrue(marker.is_file())
+        self.assertEqual(saved.read_text(), "iphone\n")
+        saved.write_text("aoa\n")
+        self.assertTrue(marker.is_file())
+        power_cycle()
+        self.assertFalse(marker.exists())
+        self.assertEqual(saved.read_text(), "aoa\n")
+
+    def test_missing_probe_keeps_recovery_access_and_does_not_erase_usb_preference(self):
+        self.business()
+        saved = self.root / "persist/p2l/usb-mode"
+        saved.parent.mkdir()
+        saved.write_text("iphone\n")
+        result = self.run_script("p2l-init")
+        self.assert_recovery_init(result)
+        self.assertIn("iPhone probe unavailable", result.stdout)
+        self.assertFalse((self.root / "run/p2l/iphone-mode").exists())
+        self.assertEqual(saved.read_text(), "iphone\n")
 
     def test_mount_failure_keeps_recovery_and_refuses_ram_pairings(self):
         self.business()

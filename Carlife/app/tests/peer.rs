@@ -22,6 +22,7 @@ impl Peer {
     }
     pub async fn with_phone(link: &CarManager, shared: AirPlayServerShared) -> Self {
         let host = Host {
+            native_usb: false,
             link: link.clone(),
             monitor: Monitor::new(crate::diagnostics::Diagnostics::new()),
             shared,
@@ -65,9 +66,12 @@ impl Peer {
             .await
             .unwrap();
     }
+    pub async fn try_next(&mut self) -> Option<Message> {
+        let c = self.rx.recv().await.unwrap()?;
+        Some(frame::decode(c.channel, &c.body).unwrap())
+    }
     pub async fn next(&mut self) -> Message {
-        let c = self.rx.recv().await.unwrap().expect("MD connection");
-        frame::decode(c.channel, &c.body).unwrap()
+        self.try_next().await.expect("MD connection")
     }
     pub async fn expect(&mut self, service: u32) -> Message {
         tokio::time::timeout(Duration::from_secs(1), async {

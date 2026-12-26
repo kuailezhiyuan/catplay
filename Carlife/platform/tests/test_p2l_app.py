@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(sys.platform == 'linux', 'Linux process/socket semantics; run in the documented check container')
 class AppOwnerFixture(unittest.TestCase):
+    iphone_mode = False
     business = False
     persistent_ready = False
 
@@ -63,6 +64,7 @@ class AppOwnerFixture(unittest.TestCase):
         self.thread = threading.Thread(target=respond, daemon=True)
         self.thread.start()
         if self.business: (self.root / 'business').touch()
+        if self.iphone_mode: (self.root / 'iphone-mode').touch()
         if self.persistent_ready:
             (self.root / 'persist-ready').touch()
             (self.root / 'network-ready').touch()
@@ -182,6 +184,25 @@ class AppOwnerTests(AppOwnerFixture):
             if not path.exists() or path.read_text().split()[2]=='Z': return
             time.sleep(.02)
         self.fail('application survived supervisor death')
+
+class IphoneBootTests(AppOwnerFixture):
+    business = True
+    persistent_ready = True
+    iphone_mode = True
+
+    def test_native_carlife_never_resets_aoa_even_when_next_boot_changes(self):
+        pid = self.wait_for(lambda: self.command('status')['pid'])
+        (self.root / 'usb-mode').write_text('aoa\n')
+        self.assertTrue(self.command('restart')['ok'])
+        pid = self.wait_for(lambda: (s if (s := self.command('status'))['pid'] not in (0, pid) else None))['pid']
+        os.kill(pid, signal.SIGKILL)
+        self.wait_for(lambda: self.command('status')['pid'] not in (0, pid))
+        self.assertTrue(self.command('stop')['ok'])
+        self.wait_for(lambda: self.command('status')['state'] == 'stopped')
+        self.start()
+        self.assertFalse(self.command('status')['usb_reset_pending'])
+        self.assertEqual(self.usb_events, [])
+
 
 class BusinessAutostartTests(AppOwnerFixture):
     business = True

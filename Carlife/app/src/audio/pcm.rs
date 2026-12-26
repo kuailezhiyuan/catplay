@@ -13,6 +13,28 @@ use tokio::sync::mpsc;
 
 impl CarManager {
     pub(crate) fn pcm_writer(&self, role: PcmRole, input: PcmFormat) -> Result<PcmWriter, PcmError> {
+        if role == PcmRole::Media
+            && let Some(alsa) = self.usb_alsa_media()
+        {
+            let output = PcmFormat {
+                sample_rate: input.sample_rate,
+                channels: input.channels,
+                sample_bits: 16,
+            };
+            return PcmWriter::new_with_output(
+                move |packet| {
+                    match packet {
+                        Packet::Format(f) => alsa.set_format(f),
+                        Packet::Data { data, .. } => alsa.push_pcm(data),
+                        Packet::Ended { .. } => alsa.ended(),
+                    }
+                    Ok(())
+                },
+                role,
+                input,
+                output,
+            );
+        }
         let sink = self.sink().clone();
         let diag = self.trace_diagnostics().cloned();
         PcmWriter::new(

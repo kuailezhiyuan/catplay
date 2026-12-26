@@ -113,6 +113,7 @@ fn microphone_release_observes_both_completed_control_writes_with_debug_off() {
     let link = CarManager::new(Config::default());
     let monitor = Monitor::new(crate::diagnostics::Diagnostics::new());
     let host = Host {
+        native_usb: false,
         link: link.clone(),
         monitor: monitor.clone(),
         shared: AirPlayServerShared::new(),

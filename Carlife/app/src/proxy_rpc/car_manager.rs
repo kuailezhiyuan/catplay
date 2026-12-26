@@ -28,6 +28,7 @@ pub(crate) struct Inner {
     config: Config,
     pub(crate) next_call: watch::Sender<crate::config::TelephonyMode>,
     pub(crate) next_hangup_recovery: watch::Sender<crate::config::HangupRecoveryConfig>,
+    pub(crate) next_native_media: watch::Sender<crate::config::NativeMediaConfig>,
     renderer: Option<crate::connection_ui::RenderFrame>,
     pub(crate) outlet: Arc<Outlet>,
     pub(super) sink: Arc<Sink>,
@@ -47,8 +48,279 @@ pub(crate) struct Inner {
     pub(crate) diagnostic_navigation_until_ms: AtomicU64,
     pub(crate) tbt_subscribed: AtomicBool,
     assistant_mode: std::sync::atomic::AtomicU8,
+    channel: Mutex<ChannelState>,
     pub(super) metadata: Mutex<Metadata>,
     pub(crate) main_audio_recovery: super::main_audio_recovery::MainAudioRecovery,
+    pub(crate) usb_alsa_media: std::sync::OnceLock<Arc<crate::audio::usb_alsa::UsbAlsaMedia>>,
+    native_events: std::sync::OnceLock<mpsc::UnboundedSender<NativeEvent>>,
+}
+
+const CARLIFE_CHANNEL_FILE: &str = "carlife-channel";
+const CARLIFE_CHANNEL_LIMIT: usize = 64;
+
+#[derive(Default)]
+struct ChannelState {
+    current: Option<String>,
+    cached: Option<String>,
+}
+
+fn normalize_channel(raw: Option<&str>) -> Option<String> {
+    let text = raw?.trim();
+    if text.is_empty() || text.len() > CARLIFE_CHANNEL_LIMIT {
+        return None;
+    }
+    if text.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        Some(text.to_owned())
+    } else {
+        None
+    }
+}
+
+fn channel_cache_path(config: &Config) -> Option<(std::path::PathBuf, bool)> {
+    // Avoid cross-test pollution on the shared default `/tmp/p2l` placeholder.
+    if config.persist_dir == std::path::Path::new("/tmp/p2l") {
+        return None;
+    }
+    let ram_only = config.persist_dir.starts_with("/tmp");
+    Some((config.persist_dir.join(CARLIFE_CHANNEL_FILE), ram_only))
+}
+
+fn load_cached_channel(config: &Config) -> Option<String> {
+    let (path, ram_only) = channel_cache_path(config)?;
+    match lycarplay_config::storage::read_if_exists(&path, ram_only, CARLIFE_CHANNEL_LIMIT) {
+        Ok(Some(bytes)) => {
+            let text = std::str::from_utf8(&bytes).ok();
+            let normalized = normalize_channel(text);
+            if normalized.is_none() {
+                log::warn!("ignoring invalid cached CarLife channel in {}", path.display());
+            }
+            normalized
+        }
+        Ok(None) => None,
+        Err(error) => {
+            log::debug!("no cached CarLife channel at {}: {error}", path.display());
+            None
+        }
+    }
+}
+
+fn save_cached_channel(config: &Config, channel: &str) {
+    let Some((path, ram_only)) = channel_cache_path(config) else {
+        return;
+    };
+    if let Err(error) = lycarplay_config::storage::atomic_write_if_changed(&path, channel.as_bytes(), ram_only) {
+        log::warn!("persist CarLife channel to {}: {error}", path.display());
+    }
+}
+
+enum NativeEvent {
+    AttachBridge(mpsc::UnboundedSender<crate::carlife_output::native_bridge::AppToProbe>),
+    DetachBridge,
+    PhoneNowPlaying(Box<catplay_csm::msg::NowPlayingUpdate>),
+    PhoneArtwork(Option<Vec<u8>>),
+    PhoneCleared,
+    AlsaPlaying(bool),
+}
+
+fn write_artwork_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(bytes)?;
+    file.flush()?;
+    drop(file);
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn remove_artwork(path: &std::path::Path) {
+    if let Err(err) = std::fs::remove_file(path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("remove native artwork {}: {err}", path.display());
+    }
+}
+
+async fn run_native_now_playing_actor(
+    rx: mpsc::UnboundedReceiver<NativeEvent>,
+    options: watch::Receiver<crate::config::NativeMediaConfig>,
+) {
+    use crate::carlife_output::native_bridge::NATIVE_ARTWORK_PATH;
+    run_native_now_playing_actor_at(rx, options, std::path::PathBuf::from(NATIVE_ARTWORK_PATH)).await;
+}
+
+async fn run_native_now_playing_actor_at(
+    mut rx: mpsc::UnboundedReceiver<NativeEvent>,
+    mut options: watch::Receiver<crate::config::NativeMediaConfig>,
+    artwork_path: std::path::PathBuf,
+) {
+    use crate::carlife_output::native_bridge::{AppToProbe, MAX_ARTWORK_BYTES};
+
+    let artwork_path_str = artwork_path.to_string_lossy().into_owned();
+    let mut current_opts = *options.borrow_and_update();
+    let mut state = super::metadata::NativeNowPlayingState::with_filter_credits(current_opts.lyric_filter_credits);
+    let mut bridge_tx: Option<mpsc::UnboundedSender<AppToProbe>> = None;
+    let mut artwork_seq: u64 = 0;
+    let mut has_artwork = false;
+
+    loop {
+        tokio::select! {
+            changed = options.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let next = *options.borrow_and_update();
+                let filter_changed = next.lyric_filter_credits != current_opts.lyric_filter_credits;
+                let probe_opts_changed = next.artwork_enabled != current_opts.artwork_enabled
+                    || next.lyric_marquee != current_opts.lyric_marquee
+                    || next.lyric_marquee_width != current_opts.lyric_marquee_width;
+                current_opts = next;
+                if filter_changed
+                    && let Some(snapshot) = state.set_filter_credits(current_opts.lyric_filter_credits)
+                    && let Some(tx) = bridge_tx.as_ref()
+                    && tx.send(AppToProbe::NowPlaying(snapshot)).is_err()
+                {
+                    bridge_tx = None;
+                }
+                if probe_opts_changed
+                    && let Some(tx) = bridge_tx.as_ref()
+                    && tx
+                        .send(AppToProbe::MediaOptions {
+                            artwork_enabled: current_opts.artwork_enabled,
+                            lyric_marquee: current_opts.lyric_marquee,
+                            lyric_marquee_width: current_opts.lyric_marquee_width,
+                        })
+                        .is_err()
+                {
+                    bridge_tx = None;
+                }
+            }
+            event = rx.recv() => {
+                let Some(event) = event else { break };
+                match event {
+                    NativeEvent::AttachBridge(tx) => {
+                        let ok = tx
+                            .send(AppToProbe::MediaOptions {
+                                artwork_enabled: current_opts.artwork_enabled,
+                                lyric_marquee: current_opts.lyric_marquee,
+                                lyric_marquee_width: current_opts.lyric_marquee_width,
+                            })
+                            .is_ok()
+                            && tx.send(AppToProbe::NowPlaying(state.snapshot())).is_ok();
+                        if ok {
+                            let artwork_ok = !has_artwork
+                                || tx
+                                    .send(AppToProbe::Artwork {
+                                        seq: artwork_seq,
+                                        path: Some(artwork_path_str.clone()),
+                                    })
+                                    .is_ok();
+                            bridge_tx = artwork_ok.then_some(tx);
+                        } else {
+                            bridge_tx = None;
+                        }
+                    }
+                    NativeEvent::DetachBridge => {
+                        bridge_tx = None;
+                    }
+                    NativeEvent::PhoneNowPlaying(update) => {
+                        if let Some(snapshot) = state.update_from_csm(&update)
+                            && let Some(tx) = bridge_tx.as_ref()
+                            && tx.send(AppToProbe::NowPlaying(snapshot)).is_err()
+                        {
+                            bridge_tx = None;
+                        }
+                    }
+                    NativeEvent::PhoneArtwork(Some(bytes)) => {
+                        if bytes.is_empty() || bytes.len() > MAX_ARTWORK_BYTES {
+                            log::warn!("ignoring native artwork with invalid size {}", bytes.len());
+                            continue;
+                        }
+                        if let Err(err) = write_artwork_atomic(&artwork_path, &bytes) {
+                            log::warn!("write native artwork {}: {err}", artwork_path.display());
+                            continue;
+                        }
+                        artwork_seq += 1;
+                        has_artwork = true;
+                        if let Some(tx) = bridge_tx.as_ref()
+                            && tx
+                                .send(AppToProbe::Artwork {
+                                    seq: artwork_seq,
+                                    path: Some(artwork_path_str.clone()),
+                                })
+                                .is_err()
+                        {
+                            bridge_tx = None;
+                        }
+                    }
+                    NativeEvent::PhoneArtwork(None) => {
+                        if has_artwork {
+                            remove_artwork(&artwork_path);
+                            has_artwork = false;
+                            artwork_seq += 1;
+                            if let Some(tx) = bridge_tx.as_ref()
+                                && tx
+                                    .send(AppToProbe::Artwork {
+                                        seq: artwork_seq,
+                                        path: None,
+                                    })
+                                    .is_err()
+                            {
+                                bridge_tx = None;
+                            }
+                        }
+                    }
+                    NativeEvent::PhoneCleared => {
+                        if has_artwork {
+                            remove_artwork(&artwork_path);
+                            has_artwork = false;
+                            artwork_seq += 1;
+                            if let Some(tx) = bridge_tx.as_ref()
+                                && tx
+                                    .send(AppToProbe::Artwork {
+                                        seq: artwork_seq,
+                                        path: None,
+                                    })
+                                    .is_err()
+                            {
+                                bridge_tx = None;
+                            }
+                        }
+                        if let Some(snapshot) = state.clear_phone()
+                            && let Some(tx) = bridge_tx.as_ref()
+                            && tx.send(AppToProbe::NowPlaying(snapshot)).is_err()
+                        {
+                            bridge_tx = None;
+                        }
+                    }
+                    NativeEvent::AlsaPlaying(playing) => {
+                        if let Some(snapshot) = state.set_alsa_playing(playing)
+                            && let Some(tx) = bridge_tx.as_ref()
+                            && tx.send(AppToProbe::NowPlaying(snapshot)).is_err()
+                        {
+                            bridge_tx = None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if has_artwork {
+        remove_artwork(&artwork_path);
+    }
+}
+
+pub(crate) struct NativeBridgeGuard(CarManager);
+
+impl Drop for NativeBridgeGuard {
+    fn drop(&mut self) {
+        if let Some(events) = self.0.0.native_events.get() {
+            let _ = events.send(NativeEvent::DetachBridge);
+        }
+    }
 }
 fn default_assistant_mode(channel: crate::config::SiriReplyChannel) -> openlife_md::AssistantMode {
     match channel {
@@ -83,6 +355,7 @@ impl CarManager {
     pub fn new(config: Config) -> Self {
         let outlet = Arc::new(Outlet::new());
         let assistant_mode = default_assistant_mode(config.siri_reply_channel);
+        let cached_channel = load_cached_channel(&config);
         Self(Arc::new(Inner {
             diagnostics: Default::default(),
             trace: openlife_trace::Diagnostics::new(openlife_trace::Role::Md),
@@ -95,6 +368,7 @@ impl CarManager {
             renderer: None,
             next_call: watch::Sender::new(config.telephony_mode),
             next_hangup_recovery: watch::Sender::new(config.hangup_recovery),
+            next_native_media: watch::Sender::new(config.native_media),
             config,
             start: Instant::now(),
             ready: AtomicBool::new(false),
@@ -109,9 +383,88 @@ impl CarManager {
             diagnostic_navigation_until_ms: AtomicU64::new(0),
             tbt_subscribed: AtomicBool::new(false),
             assistant_mode: std::sync::atomic::AtomicU8::new(assistant_mode_code(assistant_mode)),
+            channel: Mutex::new(ChannelState {
+                current: None,
+                cached: cached_channel,
+            }),
             metadata: Mutex::default(),
             main_audio_recovery: super::main_audio_recovery::MainAudioRecovery::default(),
+            usb_alsa_media: std::sync::OnceLock::new(),
+            native_events: std::sync::OnceLock::new(),
         }))
+    }
+    pub(crate) fn native_usb(&self) -> bool {
+        self.0.usb_alsa_media.get().is_some()
+    }
+    pub(crate) fn usb_alsa_media(&self) -> Option<Arc<crate::audio::usb_alsa::UsbAlsaMedia>> {
+        self.0.usb_alsa_media.get().cloned()
+    }
+    pub(crate) fn set_usb_alsa_media(&self, media: Arc<crate::audio::usb_alsa::UsbAlsaMedia>) {
+        let _ = self.0.usb_alsa_media.set(media);
+    }
+    pub(crate) fn preferred_media_sample_rate(&self) -> Option<u32> {
+        self.usb_alsa_media()?.probe_rate()
+    }
+    pub(crate) fn media_ended(&self) {
+        if let Some(alsa) = self.usb_alsa_media() {
+            alsa.ended();
+        } else {
+            self.sink().media(openlife_md::Media::Ended);
+        }
+    }
+    pub(crate) fn media_pause(&self) {
+        if let Some(alsa) = self.usb_alsa_media() {
+            alsa.pause();
+        }
+    }
+    pub(crate) fn media_discard(&self) {
+        if let Some(alsa) = self.usb_alsa_media() {
+            alsa.discard();
+        }
+    }
+    pub(crate) fn attach_native_bridge(
+        &self,
+        tx: mpsc::UnboundedSender<crate::carlife_output::native_bridge::AppToProbe>,
+    ) -> NativeBridgeGuard {
+        if let Some(events) = self.0.native_events.get() {
+            let _ = events.send(NativeEvent::AttachBridge(tx));
+        }
+        NativeBridgeGuard(self.clone())
+    }
+    pub(crate) fn update_native_now_playing(&self, update: &catplay_csm::msg::NowPlayingUpdate) {
+        if let Some(events) = self.0.native_events.get() {
+            let _ = events.send(NativeEvent::PhoneNowPlaying(Box::new(update.clone())));
+        }
+    }
+    pub(crate) fn update_native_artwork(&self, bytes: Vec<u8>) {
+        if let Some(events) = self.0.native_events.get() {
+            let _ = events.send(NativeEvent::PhoneArtwork(Some(bytes)));
+        }
+    }
+    pub(crate) fn clear_native_artwork(&self) {
+        if let Some(events) = self.0.native_events.get() {
+            let _ = events.send(NativeEvent::PhoneArtwork(None));
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn spawn_native_actor_at(&self, artwork_path: std::path::PathBuf) -> tokio::task::JoinHandle<()> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let _ = self.0.native_events.set(tx);
+        tokio::spawn(run_native_now_playing_actor_at(
+            rx,
+            self.0.next_native_media.subscribe(),
+            artwork_path,
+        ))
+    }
+    pub(crate) fn set_native_alsa_playing(&self, playing: bool) {
+        if let Some(events) = self.0.native_events.get() {
+            let _ = events.send(NativeEvent::AlsaPlaying(playing));
+        }
+    }
+    pub(crate) fn reset_native_now_playing(&self) {
+        if let Some(events) = self.0.native_events.get() {
+            let _ = events.send(NativeEvent::PhoneCleared);
+        }
     }
     pub(crate) fn arbiter(&self) -> &AudioArbiter {
         &self.0.arbiter
@@ -145,6 +498,36 @@ impl CarManager {
             2 => openlife_md::AssistantMode::VrFullDuplex,
             _ => openlife_md::AssistantMode::TtsHalfDuplex,
         }
+    }
+    pub(crate) fn cached_channel(&self) -> Option<String> {
+        self.0
+            .channel
+            .lock()
+            .expect("channel mutex poisoned")
+            .cached
+            .clone()
+    }
+    pub(crate) fn set_channel_id(&self, channel: Option<&str>, monitor: &Monitor) {
+        let normalized = normalize_channel(channel);
+        self.set_channel_assistant_mode(openlife_profiles::resolve(normalized.as_deref()).audio.assistant);
+        let (current, cached, changed) = {
+            let mut state = self.0.channel.lock().expect("channel mutex poisoned");
+            state.current = normalized.clone();
+            let changed = match &normalized {
+                Some(ch) if state.cached.as_deref() != Some(ch.as_str()) => {
+                    state.cached = Some(ch.clone());
+                    true
+                }
+                _ => false,
+            };
+            (state.current.clone(), state.cached.clone(), changed)
+        };
+        if changed && let Some(ch) = cached.as_deref() {
+            save_cached_channel(self.config(), ch);
+        }
+        monitor
+            .diagnostics()
+            .set_status("carlife_channel", json!({"current": current, "cached": cached}));
     }
     pub(crate) fn set_channel_assistant_mode(&self, mode: openlife_md::AssistantMode) {
         if self.config().siri_reply_channel == crate::config::SiriReplyChannel::Auto {
@@ -271,7 +654,27 @@ impl CarManager {
                 car_ready: car.carplay_ready(),
             })
         });
+        let native_usb = self.config().carlife_transport == crate::config::CarLifeTransport::Usb
+            && std::path::Path::new("/run/p2l/iphone-mode").try_exists()?;
+        let native_usb_audio = native_usb
+            && self.config().native_media.audio_route == crate::config::NativeMediaAudioRoute::UsbAudio;
+        let _native_actor = if native_usb_audio {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let _ = self.0.native_events.set(tx);
+            let actor = catplay_util::spawn(run_native_now_playing_actor(rx, self.0.next_native_media.subscribe()));
+            let link = self.clone();
+            let alsa = crate::audio::usb_alsa::UsbAlsaMedia::start_system_with_callback(Arc::new(move |playing| {
+                link.set_native_alsa_playing(playing);
+            }));
+            self.set_usb_alsa_media(alsa);
+            Some(actor)
+        } else {
+            None
+        };
+        let usb_ready = if native_usb { "iAP2 native CarLife bulk" } else { "/dev/usb_accessory" };
+        monitor.diagnostics().set_status("system_ownership", serde_json::json!({"network":"system","bluetooth":"BlueZ hci0","usb_gadget":"system","usb_ready":format!("{usb_ready} then HU_VERSION and VIDEO_INIT/START"),"application_guardian":false,"physical_hu_playback_confirmed":false}));
         let host = Host {
+            native_usb,
             link: self.clone(),
             shared: shared.clone(),
             monitor: monitor.clone(),
@@ -368,6 +771,10 @@ impl CarManager {
         }
         .await;
         self.reset_session();
+        if let Some(alsa) = self.0.usb_alsa_media.get() {
+            alsa.shutdown();
+        }
+        drop(_native_actor);
         input.abort();
         diagnostic.abort();
         if let Err(error) = diagnostic.await {
@@ -387,6 +794,7 @@ impl CarManager {
     pub(crate) fn reset_session(&self) {
         let inner = &self.0;
         inner.ready.store(false, Ordering::Release);
+        inner.channel.lock().expect("channel mutex poisoned").current = None;
         if inner
             .session
             .lock()
@@ -444,6 +852,29 @@ impl CarManager {
             "Connecting"
         };
         diagnostics.set_status("carlife_transport", self.0.trace.status(self.trace_mode()));
+        let (current_channel, cached_channel) = {
+            let state = self.0.channel.lock().expect("channel mutex poisoned");
+            (state.current.clone(), state.cached.clone())
+        };
+        diagnostics.set_status(
+            "carlife_channel",
+            json!({
+                "current": current_channel,
+                "cached": cached_channel,
+            }),
+        );
+        let live_media = *self.0.next_native_media.borrow();
+        diagnostics.set_status(
+            "native_media",
+            json!({
+                "applied_audio_route": self.config().native_media.audio_route,
+                "usb_audio_active": self.native_usb(),
+                "artwork_enabled": live_media.artwork_enabled,
+                "lyric_filter_credits": live_media.lyric_filter_credits,
+                "lyric_marquee": live_media.lyric_marquee,
+                "lyric_marquee_width": live_media.lyric_marquee_width,
+            }),
+        );
         diagnostics.set_status(
             "connection_ui",
             json!({
@@ -607,3 +1038,50 @@ mod reconnect_tests;
 #[cfg(test)]
 #[path = "../../tests/call_selection.rs"]
 mod call_selection_tests;
+
+#[cfg(test)]
+mod channel_cache_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct TempDir(PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn cached_channel_persists_across_restarts_and_clears_only_current_on_reset() {
+        let dir = TempDir(std::path::PathBuf::from(format!(
+            "/tmp/lycarplay-channel-test-{}",
+            std::process::id()
+        )));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let config = Config {
+            persist_dir: dir.0.clone(),
+            ..Config::default()
+        };
+        let monitor = Monitor::new(crate::diagnostics::Diagnostics::new());
+
+        let first = CarManager::new(config.clone());
+        assert_eq!(first.cached_channel(), None);
+        first.set_channel_id(Some("  20772104\n"), &monitor);
+        assert_eq!(first.cached_channel().as_deref(), Some("20772104"));
+        let status = monitor.diagnostics().status()["sections"]["carlife_channel"].clone();
+        assert_eq!(status, json!({"current": "20772104", "cached": "20772104"}));
+
+        // Invalid input must not overwrite cached channel.
+        first.set_channel_id(Some("bad channel"), &monitor);
+        assert_eq!(first.cached_channel().as_deref(), Some("20772104"));
+
+        // A fresh CarManager simulates process restart and loads the persisted channel.
+        let second = CarManager::new(config);
+        assert_eq!(second.cached_channel().as_deref(), Some("20772104"));
+        second.set_channel_id(Some("20772104"), &monitor);
+        second.reset_session();
+        let state = second.0.channel.lock().unwrap();
+        assert_eq!(state.current, None);
+        assert_eq!(state.cached.as_deref(), Some("20772104"));
+    }
+}

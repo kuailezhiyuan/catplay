@@ -32,6 +32,7 @@ fn state(path: PathBuf) -> (Arc<WebState>, mpsc::Receiver<DiagnosticAction>, Arc
         Arc::new(WebState {
             next_call: watch::Sender::new(TelephonyMode::default()),
             next_hangup_recovery: watch::Sender::new(HangupRecoveryConfig::default()),
+            next_native_media: watch::Sender::new(NativeMediaConfig::default()),
             applied_config: Config::default(),
             config: Arc::new(RwLock::new(Config::default())),
             config_path: path,
@@ -293,7 +294,7 @@ async fn only_saved_call_modes_are_published_without_restarting() {
         let response = exchange(server.clone(), request("POST", "/carlife/api/config", Some(&desired))).await;
         assert_eq!(status(&response), 200);
         assert_eq!(value(&response)["requires_restart"], false);
-        assert_eq!(value(&response)["live_fields"], json!(["telephony_mode", "hangup_recovery"]));
+        assert_eq!(value(&response)["live_fields"], json!(["telephony_mode", "hangup_recovery", "native_media"]));
         assert_eq!(*server.next_call.borrow(), mode);
         assert_eq!(server.applied_config.telephony_mode, TelephonyMode::Auto);
     }
@@ -318,7 +319,7 @@ async fn hangup_recovery_persists_validates_and_hot_reloads_without_restart() {
         assert_eq!(status(&response), 200);
         let body = value(&response);
         assert_eq!(body["requires_restart"], false);
-        assert_eq!(body["live_fields"], json!(["telephony_mode", "hangup_recovery"]));
+        assert_eq!(body["live_fields"], json!(["telephony_mode", "hangup_recovery", "native_media"]));
         assert_eq!(body["config"]["hangup_recovery"]["mode"], mode);
         assert_eq!(body["config"]["hangup_recovery"]["delay_ms"], delay_ms);
         let live = *server.next_hangup_recovery.borrow();
@@ -334,6 +335,48 @@ async fn hangup_recovery_persists_validates_and_hot_reloads_without_restart() {
         400
     );
     assert_eq!(*server.next_hangup_recovery.borrow(), before);
+}
+
+#[tokio::test]
+async fn native_media_hot_reloads_toggles_and_requires_restart_only_for_audio_route() {
+    let dir = TempDir::new();
+    let path = dir.0.join("config.toml");
+    let (server, _, _) = state(path.clone());
+    let mut desired = serde_json::to_value(Config::default()).unwrap();
+    desired["native_media"] = json!({
+        "audio_route": "usb_audio",
+        "artwork_enabled": false,
+        "lyric_filter_credits": false,
+        "lyric_marquee": true,
+        "lyric_marquee_width": 20
+    });
+    let response = exchange(server.clone(), request("POST", "/carlife/api/config", Some(&desired))).await;
+    assert_eq!(status(&response), 200);
+    let body = value(&response);
+    assert_eq!(body["requires_restart"], false);
+    assert_eq!(body["live_fields"], json!(["telephony_mode", "hangup_recovery", "native_media"]));
+    let live = *server.next_native_media.borrow();
+    assert!(!live.artwork_enabled);
+    assert!(!live.lyric_filter_credits);
+    assert!(live.lyric_marquee);
+    assert_eq!(live.lyric_marquee_width, 20);
+    assert_eq!(Config::load(&path, false).unwrap().native_media, live);
+
+    desired["native_media"]["audio_route"] = json!("carlife_ch3");
+    let response = exchange(server.clone(), request("POST", "/carlife/api/config", Some(&desired))).await;
+    assert_eq!(status(&response), 200);
+    assert_eq!(value(&response)["requires_restart"], true);
+
+    desired["native_media"]["lyric_marquee_width"] = json!(7);
+    assert_eq!(
+        status(&exchange(server.clone(), request("POST", "/carlife/api/config", Some(&desired))).await),
+        400
+    );
+    desired["native_media"]["lyric_marquee_width"] = json!(33);
+    assert_eq!(
+        status(&exchange(server.clone(), request("POST", "/carlife/api/config", Some(&desired))).await),
+        400
+    );
 }
 
 #[tokio::test]

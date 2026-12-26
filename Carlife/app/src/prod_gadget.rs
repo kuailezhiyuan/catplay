@@ -116,7 +116,6 @@ pub async fn run(
     let config_path = settings.path;
     let initial = settings.config;
     let diagnostics = monitor.diagnostics().clone();
-    diagnostics.set_status("system_ownership", serde_json::json!({"network":"system","bluetooth":"BlueZ hci0","usb_gadget":"system","usb_ready":"real /dev/usb_accessory open then HU_VERSION and VIDEO_INIT/START","application_guardian":false,"physical_hu_playback_confirmed":false}));
     diagnostics.set_status("service", serde_json::json!({"ram_only": initial.persist_dir.starts_with("/tmp"),"physical_hu_playback_confirmed":false,"system_owns_network":true}));
     let desired = initial.clone();
     let config = Arc::new(Config {
@@ -126,7 +125,7 @@ pub async fn run(
         wifi_channel: wireless.channel,
         ..initial
     });
-    diagnostics.set_status("configuration", serde_json::json!({"network_requires_system_apply": desired.network_requires_system_apply(&config),"requires_restart":false,"applied_network":{"ssid":config.ssid,"iface":config.iface,"wifi_channel":config.wifi_channel},"network_source":"system-provided c2a Wi-Fi snapshot","live_fields":["telephony_mode","hangup_recovery"]}));
+    diagnostics.set_status("configuration", serde_json::json!({"network_requires_system_apply": desired.network_requires_system_apply(&config),"requires_restart":false,"applied_network":{"ssid":config.ssid,"iface":config.iface,"wifi_channel":config.wifi_channel},"network_source":"system-provided c2a Wi-Fi snapshot","live_fields":["telephony_mode","hangup_recovery","native_media"]}));
     let link = CarManager::with_renderer((*config).clone(), renderer);
     let shared = AirPlayServerShared::new();
     let mut receiver = CarPlayWirelessGadget::new(
@@ -155,6 +154,10 @@ pub async fn run(
             move || {
                 Receiver::new(monitor.clone(), mfi.clone(), config.clone(), link.control())
                     .with_bt_adapter(bt_adapter.clone())
+                    .with_media_rate_provider({
+                        let link = link.clone();
+                        move || link.preferred_media_sample_rate()
+                    })
             }
         },
     );
@@ -165,6 +168,7 @@ pub async fn run(
     let state = Arc::new(WebState {
         next_call: link.0.next_call.clone(),
         next_hangup_recovery: link.0.next_hangup_recovery.clone(),
+        next_native_media: link.0.next_native_media.clone(),
         applied_config: (*config).clone(),
         config: Arc::new(RwLock::new(desired)),
         config_path: config_path.clone(),

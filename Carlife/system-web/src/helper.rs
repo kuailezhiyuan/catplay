@@ -14,6 +14,19 @@ use std::{
 #[cfg(not(target_os = "linux"))]
 pub(crate) static EXEC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const OUTPUT_LIMIT: usize = 16 * 1024;
+const STDERR_DETAIL_LIMIT: usize = 240;
+
+fn summarize_stderr(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let truncated: String = chars.by_ref().take(STDERR_DETAIL_LIMIT).collect();
+    if chars.next().is_some() {
+        format!("{truncated}…")
+    } else {
+        truncated
+    }
+}
 
 pub(crate) fn nonblocking(fd: RawFd) -> io::Result<()> {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -83,7 +96,13 @@ fn run(path: &Path, args: &[&str], timeout: Duration, limit: usize, input: Optio
                     unavailable(&format!("{} stderr", path.display()), String::from_utf8_lossy(&stderr));
                 }
                 if !status.success() {
-                    return Err(io::Error::other(format!("{} exited {status}", path.display())));
+                    let detail = summarize_stderr(&stderr);
+                    let message = if detail.is_empty() {
+                        format!("{} exited {status}", path.display())
+                    } else {
+                        format!("{} exited {status}: {detail}", path.display())
+                    };
+                    return Err(io::Error::other(message));
                 }
                 return Ok(stdout);
             }

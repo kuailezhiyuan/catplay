@@ -251,14 +251,22 @@ static int f_iphone_setup(struct usb_function *f,
 			return ep0_zlp(cdev);
 		}
 		case 0x51: /* Role Switch */
+		{
+			int ret;
+
 			pr_info("iPhone: Role Switch requested");
 			if (!cdev->req || !cdev->gadget->ep0)
 				return -ENODEV;
 
 			WRITE_ONCE(iphone_gadget->role_switch_requested, true);
+			ret = ep0_zlp(cdev);
+			if (ret) {
+				WRITE_ONCE(iphone_gadget->role_switch_requested, false);
+				return ret;
+			}
 			g_iphone_set_status(iphone_gadget, RoleSwitch);
-
-			return ep0_zlp(cdev);
+			return 0;
+		}
 
 		case 0x53: /* Capabilities */
 		{

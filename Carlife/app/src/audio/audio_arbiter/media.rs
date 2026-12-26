@@ -18,13 +18,19 @@ impl Media {
                 .fetch_add(writer.stats().buffered_samples as u64, Ordering::Relaxed);
         }
         self.generation += 1;
+        link.media_discard();
     }
 
     pub(super) fn retire(&mut self, link: &CarManager) {
-        if self.playing.is_some() {
-            link.sink().media(Music::Ended);
+        if let Some((_, writer)) = self.playing.take() {
+            link.audio(Role::Media)
+                .dropped
+                .fetch_add(writer.stats().buffered_samples as u64, Ordering::Relaxed);
+            self.generation += 1;
+            link.media_ended();
+        } else {
+            self.generation += 1;
         }
-        self.discard(link);
     }
 
     pub(super) fn play(&mut self, link: &CarManager, stream: Playback, player: &mut Player) -> AppResult<()> {
@@ -57,10 +63,12 @@ impl Media {
 impl AudioArbiter {
     // Pause retains the PCM writer. Only manual diagnostics need to distinguish
     // it from an actively playing stream.
-    pub(in crate::audio) fn note_media_pause(&self, stream: Playback) {
+    pub(in crate::audio) fn note_media_pause(&self, link: &CarManager, stream: Playback) {
         let mut media = self.media();
         if media.phone == Some(stream.phone) && media.music == Some(stream.id) {
             media.paused = true;
+            drop(media);
+            link.media_pause();
         }
     }
 }

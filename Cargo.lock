@@ -348,6 +348,7 @@ dependencies = [
  "openlife-trace",
  "openlife-usb",
  "ring",
+ "rusb",
  "serde",
  "serde_json",
  "tokio",
@@ -2121,7 +2122,7 @@ dependencies = [
 [[package]]
 name = "openlife-md"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=13b29f2075219714ede33deb952e6d1dcbf01d00#13b29f2075219714ede33deb952e6d1dcbf01d00"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=d66657a8c4dfc53cdd05505dae636f9d2de445a0#d66657a8c4dfc53cdd05505dae636f9d2de445a0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2135,7 +2136,7 @@ dependencies = [
 [[package]]
 name = "openlife-profiles"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=13b29f2075219714ede33deb952e6d1dcbf01d00#13b29f2075219714ede33deb952e6d1dcbf01d00"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=d66657a8c4dfc53cdd05505dae636f9d2de445a0#d66657a8c4dfc53cdd05505dae636f9d2de445a0"
 dependencies = [
  "openlife-md",
 ]
@@ -2143,7 +2144,7 @@ dependencies = [
 [[package]]
 name = "openlife-proto"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=13b29f2075219714ede33deb952e6d1dcbf01d00#13b29f2075219714ede33deb952e6d1dcbf01d00"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=d66657a8c4dfc53cdd05505dae636f9d2de445a0#d66657a8c4dfc53cdd05505dae636f9d2de445a0"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -2160,7 +2161,7 @@ dependencies = [
 [[package]]
 name = "openlife-tcp"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=13b29f2075219714ede33deb952e6d1dcbf01d00#13b29f2075219714ede33deb952e6d1dcbf01d00"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=d66657a8c4dfc53cdd05505dae636f9d2de445a0#d66657a8c4dfc53cdd05505dae636f9d2de445a0"
 dependencies = [
  "openlife-proto",
  "tokio",
@@ -2170,7 +2171,7 @@ dependencies = [
 [[package]]
 name = "openlife-trace"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=13b29f2075219714ede33deb952e6d1dcbf01d00#13b29f2075219714ede33deb952e6d1dcbf01d00"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=d66657a8c4dfc53cdd05505dae636f9d2de445a0#d66657a8c4dfc53cdd05505dae636f9d2de445a0"
 dependencies = [
  "openlife-proto",
  "serde_json",
@@ -2180,7 +2181,7 @@ dependencies = [
 [[package]]
 name = "openlife-usb"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=13b29f2075219714ede33deb952e6d1dcbf01d00#13b29f2075219714ede33deb952e6d1dcbf01d00"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=d66657a8c4dfc53cdd05505dae636f9d2de445a0#d66657a8c4dfc53cdd05505dae636f9d2de445a0"
 dependencies = [
  "anyhow",
  "libc 0.2.191",
