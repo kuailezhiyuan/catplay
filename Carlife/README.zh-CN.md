@@ -121,7 +121,7 @@ node --test Carlife/system-web/tests/frontend/console.test.cjs
 
 ## 来源与署名
 
-- [本 fork](https://github.com/kuailezhiyuan/catplay) 基于上游 [CatPlay `v0.40.0`（`bcbc40e`）](https://github.com/catplay-labs/catplay/commit/bcbc40e1d76dd493d4c9472a28f20911f4b95c46)。[应用依赖清单](app/Cargo.toml)将 [OpenLife 固定在 `235f91c`](https://github.com/kuailezhiyuan/openlife-rs/commit/235f91c268b4d914ab12bc5a04d814166cf2cadc)，用于 CarLife 会话、车型适配、协议追踪、USB 和 TCP 传输。
+- [本 fork](https://github.com/kuailezhiyuan/catplay) 基于上游 [CatPlay `e1cf6b0`](https://github.com/catplay-labs/catplay/commit/e1cf6b04bc2ffba7033274e017ecca68106352ae)。[应用依赖清单](app/Cargo.toml)将 [OpenLife 固定在 `235f91c`](https://github.com/kuailezhiyuan/openlife-rs/commit/235f91c268b4d914ab12bc5a04d814166cf2cadc)，用于 CarLife 会话、车型适配、协议追踪、USB 和 TCP 传输。
 - 早期引入及改编的代码见[署名说明](provenance/NOTICE)、[历史来源版本](provenance/source-revisions.json)和[协议参考资料](provenance/protocol-upstreams.json)。
 - [RCS 和 CSM 署名说明](carplay-rcs/NOTICE.md)列出了 DiPlay 和 xcertplay 的贡献。[连接画面字体说明](app/assets/NOTICE)记录了 Noto Sans CJK SC 子集的来源和[许可证](app/assets/OFL.txt)。
 
