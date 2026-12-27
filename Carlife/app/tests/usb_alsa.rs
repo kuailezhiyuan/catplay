@@ -514,8 +514,9 @@ async fn native_host_ignores_carlife_media_keys_and_forwards_iap2_keys_before_id
     assert_eq!(events.outgoing_size(), 0);
 
     // iAP2 media key still reaches iPhone before video IDR as long as owner is set.
+    link.route_iap2_media_key(&shared, PanelCommand::Play);
     link.route_iap2_media_key(&shared, PanelCommand::Next);
-    for expected in [vec![4u8], vec![0u8]] {
+    for expected in [vec![1u8], vec![0u8], vec![4u8], vec![0u8]] {
         tokio::time::timeout(Duration::from_secs(1), async {
             while events.outgoing_size() == 0 {
                 tokio::task::yield_now().await;
@@ -696,4 +697,57 @@ fn native_now_playing_merges_deltas_resets_pid_and_overrides_when_alsa_active() 
     assert_eq!(stopped.playback_status, NativePlaybackStatus::Stopped);
     assert_eq!(stopped.playback_speed, 0);
     assert!(!stopped.alsa_active);
+}
+
+#[tokio::test]
+async fn native_bridge_reports_record_release_and_playing_on_reattach() {
+    use crate::carlife_output::native_bridge::AppToProbe;
+    use catplay_csm::msg::{NowPlayingUpdate, NowPlayingUpdatePlaybackAttributes, PlaybackStatus};
+    use tokio::sync::mpsc;
+
+    let link = CarManager::new(Config::default());
+    let actor = link.spawn_native_actor_at(std::env::temp_dir().join("unused-startup-play.jpg"));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let guard = link.attach_native_bridge(tx);
+    assert!(matches!(rx.recv().await, Some(AppToProbe::MediaOptions { .. })));
+    assert!(matches!(rx.recv().await, Some(AppToProbe::NowPlaying(_))));
+    link.record_phone(1);
+    assert_eq!(
+        rx.recv().await,
+        Some(AppToProbe::PhoneSession {
+            ready: true,
+            playing: false
+        })
+    );
+    link.release_phone(1);
+    assert_eq!(
+        rx.recv().await,
+        Some(AppToProbe::PhoneSession {
+            ready: false,
+            playing: false
+        })
+    );
+    drop(guard);
+
+    // A phone may already be playing before the first ALSA write.
+    link.update_native_now_playing(&NowPlayingUpdate {
+        playback_attributes: Some(NowPlayingUpdatePlaybackAttributes {
+            playback_status: Some(PlaybackStatus::Playing),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    link.record_phone(2);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let _guard = link.attach_native_bridge(tx);
+    assert!(matches!(rx.recv().await, Some(AppToProbe::MediaOptions { .. })));
+    assert!(matches!(rx.recv().await, Some(AppToProbe::NowPlaying(_))));
+    assert_eq!(
+        rx.recv().await,
+        Some(AppToProbe::PhoneSession {
+            ready: true,
+            playing: true
+        })
+    );
+    actor.abort();
 }

@@ -165,6 +165,10 @@ impl NativeNowPlayingState {
         raw.map(str::to_owned)
     }
 
+    pub(crate) fn playing(&self) -> bool {
+        self.alsa_playing || self.phone_status == NativePlaybackStatus::Playing
+    }
+
     pub(crate) fn snapshot(&self) -> NativeNowPlaying {
         let effective = self.effective_title();
         if self.alsa_playing {

@@ -561,12 +561,44 @@ fn send_artwork_update(
 }
 
 #[cfg(feature = "output-carlife")]
+#[derive(Default)]
+struct StartupPlay {
+    ready: bool,
+    requested: Option<Instant>,
+}
+
+#[cfg(feature = "output-carlife")]
+impl StartupPlay {
+    // A Civic sends Play a few seconds after USB identification, often before wireless RECORD.
+    fn key(&mut self, key: NativeMediaKey, now: Instant) -> Option<NativeMediaKey> {
+        if key == NativeMediaKey::Play && !self.ready {
+            self.requested = Some(now);
+            println!("[iphone-probe] holding Play until CarPlay RECORD");
+            return None;
+        }
+        if matches!(key, NativeMediaKey::Pause | NativeMediaKey::PlayPause) {
+            self.requested = None;
+        }
+        Some(key)
+    }
+
+    fn session(&mut self, ready: bool, playing: bool, now: Instant) -> Option<NativeMediaKey> {
+        self.ready = ready;
+        let age = now.duration_since(self.requested.take()?);
+        let replay = ready && !playing && age < std::time::Duration::from_secs(30);
+        println!("[iphone-probe] pending Play age={age:?} ready={ready} playing={playing} replay={replay}");
+        replay.then_some(NativeMediaKey::Play)
+    }
+}
+
+#[cfg(feature = "output-carlife")]
 async fn run_bridge_actor(
     listener: NativeBridgeListener,
     handle: CsmClientHandleRef,
     mut session_rx: mpsc::UnboundedReceiver<BridgeEvent>,
     start: Instant,
 ) {
+    let mut startup = StartupPlay::default();
     let mut app_rx: Option<NativeBridgeServerRx> = None;
     let mut app_tx: Option<NativeBridgeServerTx> = None;
     let mut subscribed = false;
@@ -581,42 +613,16 @@ async fn run_bridge_actor(
     let mut marquee_tick = tokio::time::interval(MARQUEE_TICK_INTERVAL);
     marquee_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    let clear_app = |app_rx: &mut Option<NativeBridgeServerRx>,
-                     app_tx: &mut Option<NativeBridgeServerTx>,
-                     latest_np: &mut NativeNowPlaying,
-                     last_logged_np: &mut Option<NowPlayingLogKey>,
-                     latest_artwork: &mut Option<(u64, Vec<u8>)>,
-                     sent_artwork_seq: &mut Option<u64>,
-                     sent_artwork_tx_id: &mut Option<u8>,
-                     marquee: &mut LyricMarquee,
-                     subscribed: bool,
-                     mask: Option<&StartNowPlayingUpdates>| {
-        *app_rx = None;
-        *app_tx = None;
-        *latest_np = NativeNowPlaying::default();
-        *last_logged_np = None;
-        *latest_artwork = None;
-        marquee.set_title(None);
-        let had_sent = sent_artwork_seq.take().is_some();
-        *sent_artwork_tx_id = None;
-        if subscribed {
-            if had_sent
-                && send_artwork_update(&handle, mask, latest_np, Vec::new(), "clear-on-disconnect").is_some()
-            {
-                return;
-            }
-            let update = build_now_playing_update(latest_np, mask, None);
-            if let Err(error) = send_logged(start, &update, &handle) {
-                eprintln!("[iphone-probe] failed sending stopped NowPlayingUpdate: {error}");
-            }
-        }
-    };
-
     loop {
+        let mut forward = None;
+        let mut disconnected = false;
         tokio::select! {
             accepted = listener.accept() => {
                 match accepted {
                     Ok((rx, tx)) => {
+                        if app_tx.is_some() {
+                            startup = StartupPlay::default();
+                        }
                         app_rx = Some(rx);
                         app_tx = Some(tx);
                         latest_np = NativeNowPlaying::default();
@@ -643,6 +649,12 @@ async fn run_bridge_actor(
             }
             incoming = recv_app(&mut app_rx), if app_rx.is_some() => {
                 match incoming {
+                    Ok(Some(AppToProbe::MediaKeysPassthrough)) => {
+                        startup = StartupPlay { ready: true, requested: None };
+                    }
+                    Ok(Some(AppToProbe::PhoneSession { ready, playing })) => {
+                        forward = startup.session(ready, playing, Instant::now());
+                    }
                     Ok(Some(AppToProbe::MediaOptions {
                         artwork_enabled: next_artwork,
                         lyric_marquee,
@@ -682,6 +694,9 @@ async fn run_bridge_actor(
                             last_logged_np = Some(key);
                         }
                         marquee.set_title(np.title.as_deref());
+                        if np.alsa_active || np.playback_status == NativePlaybackStatus::Playing {
+                            startup.requested = None;
+                        }
                         latest_np = np;
                         if subscribed {
                             let view = np_with_title(&latest_np, marquee.current_title());
@@ -733,11 +748,11 @@ async fn run_bridge_actor(
                         }
                     }
                     Ok(None) => {
-                        clear_app(&mut app_rx, &mut app_tx, &mut latest_np, &mut last_logged_np, &mut latest_artwork, &mut sent_artwork_seq, &mut sent_artwork_tx_id, &mut marquee, subscribed, mask.as_ref());
+                        disconnected = true;
                     }
                     Err(error) => {
                         eprintln!("[iphone-probe] wait for CarLife app disconnect: {error}");
-                        clear_app(&mut app_rx, &mut app_tx, &mut latest_np, &mut last_logged_np, &mut latest_artwork, &mut sent_artwork_seq, &mut sent_artwork_tx_id, &mut marquee, subscribed, mask.as_ref());
+                        disconnected = true;
                     }
                 }
             }
@@ -764,6 +779,7 @@ async fn run_bridge_actor(
                         }
                     }
                     BridgeEvent::StopNowPlaying => {
+                        startup.requested = None;
                         subscribed = false;
                         sent_artwork_seq = None;
                         sent_artwork_tx_id = None;
@@ -776,13 +792,34 @@ async fn run_bridge_actor(
                                 eprintln!("[iphone-probe] failed refreshing NowPlayingUpdate: {error}");
                             }
                         }
-                        if let Some(tx) = app_tx.as_mut() {
-                            if let Err(error) = tx.send(&ProbeToApp::MediaKey { key }).await {
-                                eprintln!("[iphone-probe] write CarLife bridge message: {error}");
-                                clear_app(&mut app_rx, &mut app_tx, &mut latest_np, &mut last_logged_np, &mut latest_artwork, &mut sent_artwork_seq, &mut sent_artwork_tx_id, &mut marquee, subscribed, mask.as_ref());
-                            }
-                        }
+                        forward = startup.key(key, Instant::now());
                     }
+                }
+            }
+        }
+        if let (Some(key), Some(tx)) = (forward, app_tx.as_mut())
+            && let Err(error) = tx.send(&ProbeToApp::MediaKey { key }).await
+        {
+            eprintln!("[iphone-probe] write CarLife bridge message: {error}");
+            disconnected = true;
+        }
+        if disconnected {
+            startup = StartupPlay::default();
+            app_rx = None;
+            app_tx = None;
+            latest_np = NativeNowPlaying::default();
+            last_logged_np = None;
+            latest_artwork = None;
+            marquee.set_title(None);
+            let had_sent = sent_artwork_seq.take().is_some();
+            sent_artwork_tx_id = None;
+            if subscribed {
+                if had_sent && send_artwork_update(&handle, mask.as_ref(), &latest_np, Vec::new(), "clear-on-disconnect").is_some() {
+                    continue;
+                }
+                let update = build_now_playing_update(&latest_np, mask.as_ref(), None);
+                if let Err(error) = send_logged(start, &update, &handle) {
+                    eprintln!("[iphone-probe] failed sending stopped NowPlayingUpdate: {error}");
                 }
             }
         }
@@ -923,7 +960,9 @@ impl ProbeIap2Session {
             if let Some(key) = key
                 && let Some(tx) = self.bridge_tx.as_ref()
             {
-                let _ = tx.send(BridgeEvent::HidMediaKey(key));
+                if let Err(error) = tx.send(BridgeEvent::HidMediaKey(key)) {
+                    eprintln!("[iphone-probe] queue HID {key:?}: {error}");
+                }
             }
             #[cfg(not(feature = "output-carlife"))]
             println!("[iphone-probe] HID usage 0x{usage:04X} pressed");

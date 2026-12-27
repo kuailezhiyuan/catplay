@@ -56,6 +56,11 @@ pub enum NativeMediaKey {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AppToProbe {
+    MediaKeysPassthrough,
+    PhoneSession {
+        ready: bool,
+        playing: bool,
+    },
     NowPlaying(NativeNowPlaying),
     Artwork {
         seq: u64,

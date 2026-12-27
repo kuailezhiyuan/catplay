@@ -238,10 +238,6 @@ async fn native_bridge_forwards_now_playing_and_respects_option_a_play_policy() 
             Some("LynxAir")
         );
 
-        let stream = tokio::net::UnixStream::connect(&addr).await.unwrap();
-        let (rd, mut wr) = stream.into_split();
-        let mut lines = BufReader::new(rd).lines();
-
         let desc = vec![
             0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x09, 0xB0, 0x09, 0xB1, 0x09, 0xB5, 0x09, 0xB6, 0x09, 0xCD, 0x15, 0x00, 0x25, 0x01, 0x75,
             0x01, 0x95, 0x05, 0x81, 0x02, 0x95, 0x03, 0x81, 0x03, 0xC0,
@@ -282,8 +278,23 @@ async fn native_bridge_forwards_now_playing_and_respects_option_a_play_policy() 
         assert_eq!(initial_playback.playback_status, Some(PlaybackStatus::Stopped));
         assert_eq!(initial_playback.playback_speed, None);
 
-        // Push an inactive/paused snapshot first so run_bridge_actor has definitely accepted
-        // app_rx/app_tx before testing Option A HID Play forwarding with alsa_active == false.
+        // Reproduce a cold start: the HU sends Play before even the local app has attached.
+        hu.send(&AccessoryHIDReport {
+            hid_component_identifier: 0,
+            hid_report: vec![0x01, 0x00, 0x00, 0x00].into(),
+        })
+        .unwrap();
+        let refreshed = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .0;
+        assert!(refreshed.cast::<NowPlayingUpdate>().is_some());
+
+        let stream = tokio::net::UnixStream::connect(&addr).await.unwrap();
+        let (rd, mut wr) = stream.into_split();
+        let mut lines = BufReader::new(rd).lines();
+
         let paused_payload = "{\"type\":\"now_playing\",\"pid\":98,\"title\":\"Waiting\",\"artist\":\"Artist\",\"album\":\"Album\",\"app_name\":\"Music\",\"app_bundle_id\":\"com.apple.Music\",\"duration_ms\":180000,\"elapsed_ms\":0,\"playback_status\":\"paused\",\"playback_speed\":0,\"alsa_active\":false}\n";
         wr.write_all(paused_payload.as_bytes()).await.unwrap();
         wr.flush().await.unwrap();
@@ -298,18 +309,15 @@ async fn native_bridge_forwards_now_playing_and_respects_option_a_play_policy() 
             Some(PlaybackStatus::Paused)
         );
 
-        // Option A: while alsa_active == false, HID Play (0xB0) refreshes NowPlaying AND forwards MediaKey::Play.
-        hu.send(&AccessoryHIDReport {
-            hid_component_identifier: 0,
-            hid_report: vec![0x01, 0x00, 0x00, 0x00].into(),
-        })
-        .unwrap();
-        let refreshed = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        // The head unit has sent Play, but the phone has not entered RECORD yet.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), lines.next_line())
+                .await
+                .is_err()
+        );
+        wr.write_all(b"{\"type\":\"phone_session\",\"ready\":true,\"playing\":false}\n")
             .await
-            .unwrap()
-            .unwrap()
-            .0;
-        assert!(refreshed.cast::<NowPlayingUpdate>().is_some());
+            .unwrap();
         let play_key = tokio::time::timeout(Duration::from_secs(1), lines.next_line())
             .await
             .unwrap()
@@ -683,4 +691,33 @@ fn lyric_marquee_scrolls_long_cjk_lines_and_respects_toggle_and_width() {
     assert!(marquee.set_options(false, 8));
     assert!(!marquee.needs_scroll());
     assert_eq!(marquee.current_title().as_deref(), Some("一二三四五六七八九十"));
+}
+
+#[cfg(feature = "output-carlife")]
+#[test]
+fn startup_play_is_one_shot_and_never_replays_stale_media_controls() {
+    use NativeMediaKey::*;
+    let now = Instant::now();
+    let later = now + Duration::from_secs(10);
+    let mut pending = StartupPlay::default();
+    assert_eq!(pending.key(Play, now), None);
+    assert_eq!(pending.key(Play, now), None);
+    assert_eq!(pending.session(true, false, later), Some(Play));
+    assert_eq!(pending.session(true, false, later), None);
+    assert_eq!(pending.key(Play, later), Some(Play));
+    for key in [Pause, PlayPause, Next, Prev] {
+        let mut startup = StartupPlay::default();
+        if matches!(key, Pause | PlayPause) {
+            assert_eq!(startup.key(Play, now), None);
+        }
+        assert_eq!(startup.key(key, now), Some(key));
+        assert_eq!(startup.session(true, false, later), None);
+    }
+    for (ready, playing, seconds) in [(true, true, 1), (false, false, 1), (true, false, 30)] {
+        let mut startup = StartupPlay::default();
+        assert_eq!(startup.key(Play, now), None);
+        let at = now + Duration::from_secs(seconds);
+        assert_eq!(startup.session(ready, playing, at), None);
+        assert_eq!(startup.session(true, false, at), None);
+    }
 }

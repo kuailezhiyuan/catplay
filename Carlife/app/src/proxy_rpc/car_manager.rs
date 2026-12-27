@@ -116,6 +116,7 @@ fn save_cached_channel(config: &Config, channel: &str) {
 enum NativeEvent {
     AttachBridge(mpsc::UnboundedSender<crate::carlife_output::native_bridge::AppToProbe>),
     DetachBridge,
+    PhoneSession(bool),
     PhoneNowPlaying(Box<catplay_csm::msg::NowPlayingUpdate>),
     PhoneArtwork(Option<Vec<u8>>),
     PhoneCleared,
@@ -163,6 +164,7 @@ async fn run_native_now_playing_actor_at(
     let mut current_opts = *options.borrow_and_update();
     let mut state = super::metadata::NativeNowPlayingState::with_filter_credits(current_opts.lyric_filter_credits);
     let mut bridge_tx: Option<mpsc::UnboundedSender<AppToProbe>> = None;
+    let mut phone_ready = false;
     let mut artwork_seq: u64 = 0;
     let mut has_artwork = false;
 
@@ -202,24 +204,33 @@ async fn run_native_now_playing_actor_at(
                 let Some(event) = event else { break };
                 match event {
                     NativeEvent::AttachBridge(tx) => {
-                        let ok = tx
-                            .send(AppToProbe::MediaOptions {
+                        let initial = [
+                            Some(AppToProbe::MediaOptions {
                                 artwork_enabled: current_opts.artwork_enabled,
                                 lyric_marquee: current_opts.lyric_marquee,
                                 lyric_marquee_width: current_opts.lyric_marquee_width,
-                            })
-                            .is_ok()
-                            && tx.send(AppToProbe::NowPlaying(state.snapshot())).is_ok();
-                        if ok {
-                            let artwork_ok = !has_artwork
-                                || tx
-                                    .send(AppToProbe::Artwork {
-                                        seq: artwork_seq,
-                                        path: Some(artwork_path_str.clone()),
-                                    })
-                                    .is_ok();
-                            bridge_tx = artwork_ok.then_some(tx);
-                        } else {
+                            }),
+                            Some(AppToProbe::NowPlaying(state.snapshot())),
+                            phone_ready.then_some(AppToProbe::PhoneSession { ready: true, playing: state.playing() }),
+                            has_artwork.then(|| AppToProbe::Artwork {
+                                seq: artwork_seq,
+                                path: Some(artwork_path_str.clone()),
+                            }),
+                        ];
+                        match initial.into_iter().flatten().try_for_each(|msg| tx.send(msg)) {
+                            Ok(()) => bridge_tx = Some(tx),
+                            Err(error) => {
+                                log::warn!("send initial iAP2 bridge state: {error}");
+                                bridge_tx = None;
+                            }
+                        }
+                    }
+                    NativeEvent::PhoneSession(ready) => {
+                        phone_ready = ready;
+                        if let Some(tx) = bridge_tx.as_ref()
+                            && let Err(error) = tx.send(AppToProbe::PhoneSession { ready, playing: state.playing() })
+                        {
+                            log::warn!("send CarPlay session state to iAP2 bridge: {error}");
                             bridge_tx = None;
                         }
                     }
@@ -585,6 +596,13 @@ impl CarManager {
     pub fn pairing(&self) -> Pairing {
         self.0.pairing.clone()
     }
+    fn native_phone_session(&self, ready: bool) {
+        if let Some(events) = self.0.native_events.get()
+            && let Err(error) = events.send(NativeEvent::PhoneSession(ready))
+        {
+            log::warn!("notify native media worker of CarPlay session change: {error}");
+        }
+    }
     pub fn record_phone(&self, owner: u64) {
         let mut source = self
             .0
@@ -600,6 +618,7 @@ impl CarManager {
             }
             source.owner = Some(owner);
             self.retire_phone_video(&mut source);
+            self.native_phone_session(true);
         }
     }
     pub fn release_phone(&self, owner: u64) -> bool {
@@ -620,6 +639,7 @@ impl CarManager {
         self.switch_phone_audio(None);
         source.owner = None;
         self.retire_phone_video(&mut source);
+        self.native_phone_session(false);
         true
     }
     pub fn open_phone(&self, owner: u64) {

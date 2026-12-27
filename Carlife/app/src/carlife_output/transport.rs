@@ -65,6 +65,10 @@ impl Host {
                 let session = wait_for_native_session().await?;
                 let (mut bridge_rx, mut bridge_tx) = native_bridge::split_client(session);
                 let (out_tx, mut out_rx) = mpsc::unbounded_channel::<AppToProbe>();
+                // Ch3 has no USB audio actor. Keep its existing immediate key forwarding.
+                if !self.link.native_usb() {
+                    bridge_tx.send(&AppToProbe::MediaKeysPassthrough).await?;
+                }
                 let _bridge_guard = self.link.attach_native_bridge(out_tx);
                 let bus = accessory_number("busnum")?;
                 let address = accessory_number("devnum")?;
@@ -89,10 +93,8 @@ impl Host {
                                     }
                                 }
                             }
-                            outgoing = out_rx.recv() => {
-                                if let Some(msg) = outgoing {
-                                    bridge_tx.send(&msg).await?;
-                                }
+                            Some(msg) = out_rx.recv(), if self.link.native_usb() => {
+                                bridge_tx.send(&msg).await?;
                             }
                         }
                     }
