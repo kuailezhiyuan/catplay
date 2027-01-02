@@ -110,6 +110,8 @@ cargo test --locked -p catplay_hap --lib storage_file
 cargo test --locked -p catplay_bonjour --lib raw::mdns_announcer::tests
 ```
 
+For interactive USB tests, start [OpenLife HU Web](tools/carlife-host/README.md) with `Carlife/tools/carlife-host/hu-web DEVICE_SERIAL`. Select Honda 20772104 and protocol 2.0, connect and subscribe to TBT.
+
 The [desktop head-unit tests](tools/carlife-host/README.md) and web console tests use Python 3 and Node.js. They do not open USB devices:
 
 ```sh

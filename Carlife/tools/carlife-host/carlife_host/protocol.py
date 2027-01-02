@@ -5,6 +5,7 @@ reference/carlife-guide/headswap-protocol.md. One outer frame owns one whole
 inner message, independently of USB transfer boundaries.
 """
 from dataclasses import dataclass
+import hashlib
 import struct
 
 MAX_MESSAGE = 67_108_864
@@ -193,13 +194,20 @@ def decode_control(message):
         return {"schema": "CarlifeSubscribeMobileCarLifeInfoList", **decode_subscription(message.payload)}
     if message.id == 0x10030:
         fields = parse_pb(message.payload)
-        for key in (1, 2, 4, 5, 6):
-            number(fields, key)
         if 3 not in fields or not isinstance(fields[3][-1], bytes):
             raise ProtocolError("next-turn requires roadName string")
-        return {"schema": "CarlifeNaviNextTurnInfo", **named_fields(message.payload, {
-            1: "action", 2: "nextTurn", 3: "roadName", 4: "totalDistance_m",
-            5: "remainDistance_m", 6: "time_s"})}
+        turn = {"schema": "CarlifeNaviNextTurnInfo", "action": number(fields, 1),
+                "nextTurn": number(fields, 2), "roadName": fields[3][-1].decode("utf-8"),
+                "totalDistance_m": number(fields, 4), "remainDistance_m": number(fields, 5)}
+        if 6 in fields and isinstance(fields[6][-1], bytes):
+            icon = fields[6][-1]
+            turn["icon_bytes"] = len(icon)
+            turn["icon_sha256"] = hashlib.sha256(icon).hexdigest()
+            if len(icon) >= 24 and icon.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"):
+                turn["png_width"], turn["png_height"] = struct.unpack_from(">II", icon, 16)
+        else:
+            turn["time_s"] = number(fields, 6)
+        return turn
     schemas = {
         # Deliberately omit token/other opaque identity fields from diagnostics.
         0x10004: {1: "os", 4: "brand", 13: "manufacturer", 14: "model", 19: "release",

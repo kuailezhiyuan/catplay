@@ -52,6 +52,52 @@ pub enum AudioProbe {
     MediaMic,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudMode {
+    #[default]
+    Turn,
+    Distance,
+    Icon,
+    Arrows,
+    Road,
+    Time,
+    Assistant,
+    Stop,
+}
+
+pub const HUD_ARROWS: [u8; 15] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 24, 29, 30];
+
+#[derive(Default, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HudRequest {
+    #[serde(default)]
+    pub mode: HudMode,
+    pub next_turn: Option<u8>,
+    pub assistant_type: Option<u8>,
+    pub traffic_sign_type: Option<u8>,
+    pub camera_speed: Option<u8>,
+}
+
+impl HudRequest {
+    fn validate(&self) -> HttpResult<()> {
+        if let Some(code) = self.next_turn
+            && (self.mode != HudMode::Turn || !HUD_ARROWS.contains(&code))
+        {
+            return Err(HttpError::new(400, "unsupported HUD turn code or mode"));
+        }
+        if self.mode != HudMode::Assistant
+            && (self.assistant_type.is_some() || self.traffic_sign_type.is_some() || self.camera_speed.is_some())
+        {
+            return Err(HttpError::new(400, "assistant parameters require assistant mode"));
+        }
+        if self.camera_speed.is_some_and(|speed| speed > 120) {
+            return Err(HttpError::new(400, "camera_speed must be 0..120"));
+        }
+        Ok(())
+    }
+}
+
 pub enum DiagnosticAction {
     DuplexTest {
         reply: oneshot::Sender<AppResult<Value>>,
@@ -69,6 +115,7 @@ pub enum DiagnosticAction {
         reply: oneshot::Sender<AppResult<Vec<u8>>>,
     },
     TestHud {
+        request: HudRequest,
         reply: oneshot::Sender<AppResult<Value>>,
     },
     RecoverMainAudio {
@@ -723,9 +770,10 @@ async fn route(request: &Request, state: &Arc<WebState>) -> HttpResult<Response>
             })
         }
         ("POST", "/api/diag/test_hud") => {
-            let _: EmptyRequest = json_body(request)?;
+            let request: HudRequest = json_body(request)?;
+            request.validate()?;
             let (reply, receiver) = oneshot::channel();
-            enqueue(state, DiagnosticAction::TestHud { reply })?;
+            enqueue(state, DiagnosticAction::TestHud { request, reply })?;
             Response::json(200, &action_reply(receiver).await?)
         }
         ("POST", "/api/diag/recover_main_audio") => {

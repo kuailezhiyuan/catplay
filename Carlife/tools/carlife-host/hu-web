@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+# Pin the USB target so a reconnect cannot pick another phone or box.
+if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+    echo "Usage: $0 DEVICE_SERIAL" >&2
+    exit 2
+fi
+
+dir=${OPENLIFE_RS:-"$HOME/Documents/openlife-rs"}/tools/hu-web
+set -- --usb "$1" --retry
+if command -v openlife-hu-web >/dev/null 2>&1; then
+    exec openlife-hu-web "$@"
+fi
+if [ ! -f "$dir/Cargo.toml" ]; then
+    echo "Install openlife-hu-web on PATH or set OPENLIFE_RS to the openlife-rs checkout." >&2
+    exit 1
+fi
+exec cargo run --locked --manifest-path "$dir/Cargo.toml" -- "$@"

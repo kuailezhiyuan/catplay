@@ -140,7 +140,7 @@ async fn hud_activates_navigation_before_waiting_for_actual_tbt_start() {
     let (link, _) = fixture();
     let mut hu = Peer::connect(&link).await;
     let running = link.clone();
-    let task = tokio::spawn(async move { running.diagnostic_hud().await });
+    let task = tokio::spawn(async move { running.diagnostic_hud(HudRequest::default()).await });
     let status = hu.expect(id::MODULE_STATUS).await;
     assert_eq!(status.body, [8, 1, 18, 4, 8, 2, 16, 1]);
     assert!(!task.is_finished());
@@ -149,28 +149,130 @@ async fn hud_activates_navigation_before_waiting_for_actual_tbt_start() {
     }
     assert!(task.await.unwrap().unwrap()["subscribed"] == true);
     hu.expect(id::NEXT_TURN).await;
-    link.0
-        .diagnostic_navigation_until_ms
-        .store(1, Ordering::Release);
+    link.metadata_state().hud.as_mut().unwrap().due = Deadline::now();
     for _ in 0..8 {
         link.send_command(HostCommand::Navigation(HostNavigation::RouteStarted(TEST_ROUTE)))
             .unwrap();
     }
-    link.expire_diagnostic_hud().unwrap();
-    assert_eq!(
-        link.0
-            .diagnostic_navigation_until_ms
-            .load(Ordering::Acquire),
-        1
-    );
+    link.drive_diagnostic_hud().unwrap();
+    assert!(link.metadata_state().hud.is_some());
     tokio::task::yield_now().await;
-    link.expire_diagnostic_hud().unwrap();
-    assert_eq!(
-        link.0
-            .diagnostic_navigation_until_ms
-            .load(Ordering::Acquire),
-        0
+    link.drive_diagnostic_hud().unwrap();
+    assert!(link.metadata_state().hud.is_none());
+}
+
+async fn start_hud(link: &CarManager, mode: HudMode) -> Peer {
+    let mut hu = Peer::connect(link).await;
+    for id in [id::HU_DATA_SUBSCRIBE, id::HU_DATA_SUBSCRIBE_START] {
+        hu.send(id, &[8, 1, 18, 2, 8, 0]).await;
+    }
+    let response = link
+        .diagnostic_hud(HudRequest {
+            mode,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(response["peer_display_confirmed"], false);
+    hu
+}
+
+#[tokio::test]
+async fn hud_distance_sends_eleven_steps_then_hides() {
+    let (link, _) = fixture();
+    let mut hu = start_hud(&link, HudMode::Distance).await;
+    assert!(
+        link.diagnostic_hud(HudRequest {
+            mode: HudMode::Icon,
+            ..Default::default()
+        })
+        .await
+        .is_err()
     );
+    for step in 0..=10 {
+        let turn = NextTurn::decode_time(&hu.expect(id::NEXT_TURN).await.body).unwrap();
+        assert_eq!(turn.action, if step == 0 { 1 } else { 2 });
+        assert_eq!((turn.total_distance, turn.remaining_distance), (1000, 1000 - step * 100));
+        link.drive_diagnostic_hud().unwrap();
+        let due = link.metadata_state().hud.as_ref().unwrap().due;
+        sleep_until(due).await;
+        link.drive_diagnostic_hud().unwrap();
+    }
+    assert_eq!(
+        NextTurn::decode_time(&hu.expect(id::NEXT_TURN).await.body)
+            .unwrap()
+            .action,
+        3
+    );
+    assert!(link.metadata_state().hud.is_none());
+}
+
+#[tokio::test]
+async fn hud_icon_reaches_honda_as_png_instead_of_seconds() {
+    let (link, _) = fixture();
+    let mut hu = start_hud(&link, HudMode::Icon).await;
+    let packet = hu.expect(id::NEXT_TURN).await;
+    let turn = NextTurn::decode_icon(&packet.body).unwrap();
+    assert_eq!((turn.action, turn.next_turn), (1, 7));
+    assert_eq!(
+        turn.detail,
+        TurnDetail::Icon(include_bytes!("../src/diagnostics/hud-star.png").to_vec())
+    );
+}
+
+#[tokio::test]
+async fn hud_distance_yields_to_phone_and_disconnect() {
+    let (link, _) = fixture();
+    let mut hu = start_hud(&link, HudMode::Distance).await;
+    hu.expect(id::NEXT_TURN).await;
+    link.metadata_state()
+        .navigation(&link, HostNavigation::RouteStarted(RouteId(42)), "iap2.route");
+    assert!(link.metadata_state().hud.is_none());
+    link.drive_diagnostic_hud().unwrap();
+    assert_eq!(
+        NextTurn::decode_time(&hu.expect(id::NEXT_TURN).await.body)
+            .unwrap()
+            .action,
+        3
+    );
+
+    let (other, _) = fixture();
+    let _peer = start_hud(&other, HudMode::Distance).await;
+    other.reset_session();
+    assert!(other.metadata_state().hud.is_none());
+}
+
+#[tokio::test]
+async fn hud_queued_phone_start_and_end_still_retire_test_before_next_probe() {
+    let (link, _) = fixture();
+    let mut hu = start_hud(&link, HudMode::Distance).await;
+    hu.expect(id::NEXT_TURN).await;
+    for _ in 0..8 {
+        link.send_command(HostCommand::Navigation(HostNavigation::RouteStarted(TEST_ROUTE)))
+            .unwrap();
+    }
+    for event in [HostNavigation::RouteStarted(RouteId(42)), HostNavigation::RouteEnded(RouteId(42))] {
+        link.metadata_state().navigation(&link, event, "iap2.route");
+    }
+    tokio::task::yield_now().await;
+    assert!(link.metadata_state().navigation_pending());
+    assert!(
+        link.diagnostic_hud(HudRequest {
+            mode: HudMode::Icon,
+            ..Default::default()
+        })
+        .await
+        .is_err()
+    );
+    link.drive_metadata().unwrap();
+    assert_eq!(
+        NextTurn::decode_time(&hu.expect(id::NEXT_TURN).await.body)
+            .unwrap()
+            .action,
+        3
+    );
+    assert_eq!(hu.expect(id::MODULE_STATUS).await.body, [8, 1, 18, 4, 8, 2, 16, 0]);
+    assert!(!link.metadata_state().navigation_pending());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -367,3 +469,179 @@ mod audio_probes;
 
 #[path = "timeline_anchors.rs"]
 mod timeline_anchors;
+
+fn next_hud_step(link: &CarManager) {
+    link.metadata_state().hud.as_mut().unwrap().due = Deadline::now();
+    link.drive_diagnostic_hud().unwrap();
+}
+
+#[tokio::test]
+async fn hud_guide_without_tbt_sends_only_assistant_frames_and_hides() {
+    let (link, _) = fixture();
+    let mut hu = Peer::connect(&link).await;
+    let req = HudRequest {
+        mode: HudMode::Assistant,
+        assistant_type: Some(3),
+        traffic_sign_type: Some(4),
+        camera_speed: Some(80),
+        ..Default::default()
+    };
+    let response = link.diagnostic_hud(req).await.unwrap();
+    assert!(response["subscribed"].is_null());
+    for (action, remain) in [(1, 300), (2, 200), (2, 100), (2, 0), (3, 0)] {
+        if action != 1 {
+            next_hud_step(&link);
+        }
+        let packet = hu.expect(id::ASSISTANT_GUIDE).await;
+        let guide = openlife_md::proto::decode_navi_assistant_info(&packet.body).unwrap();
+        assert_eq!((guide.action, guide.total_distance, guide.remain_distance), (action, 300, remain));
+        assert_eq!((guide.assistant_type, guide.traffic_sign_type, guide.camera_speed), (3, 4, 80));
+    }
+    assert!(link.metadata_state().hud.is_none());
+    for stop in [true, false] {
+        link.diagnostic_hud(req).await.unwrap();
+        hu.expect(id::ASSISTANT_GUIDE).await;
+        if stop {
+            link.diagnostic_hud(HudRequest {
+                mode: HudMode::Stop,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        } else {
+            link.metadata_state()
+                .navigation(&link, HostNavigation::RouteStarted(RouteId(45)), "iap2.route");
+        }
+        let packet = hu.expect(id::ASSISTANT_GUIDE).await;
+        assert_eq!(
+            openlife_md::proto::decode_navi_assistant_info(&packet.body)
+                .unwrap()
+                .action,
+            3
+        );
+        assert!(link.metadata_state().hud.is_none());
+    }
+}
+
+#[tokio::test]
+async fn hud_road_receives_honda_truncation_and_unprefixed_control() {
+    let (link, _) = fixture();
+    let mut hu = start_hud(&link, HudMode::Road).await;
+    for expected in [
+        "大福路",
+        "中山路",
+        "左转进入黄台南路高架",
+        "进入 黄台南路高架桥",
+        "黄台南路高架桥",
+        "一二三四五六七八九十",
+        "123456789ABCDE",
+        "·●●· 大福路",
+        "←[↑][↑]→",
+        "中山路 18:30",
+    ] {
+        let turn = NextTurn::decode_time(&hu.expect(id::NEXT_TURN).await.body).unwrap();
+        assert_eq!(turn.road_name.trim(), expected);
+        assert_eq!(turn.next_turn, 7);
+        next_hud_step(&link);
+    }
+    assert_eq!(
+        NextTurn::decode_time(&hu.expect(id::NEXT_TURN).await.body)
+            .unwrap()
+            .action,
+        3
+    );
+}
+
+#[tokio::test]
+async fn hud_arrows_and_seconds_cover_every_value_and_stop() {
+    for mode in [HudMode::Arrows, HudMode::Time] {
+        let (link, _) = fixture();
+        let mut hu = start_hud(&link, mode).await;
+        let values: &[u8] = if mode == HudMode::Time {
+            &[15, 10, 5, 0]
+        } else {
+            &crate::web::HUD_ARROWS
+        };
+        for (i, &value) in values.iter().enumerate() {
+            if i > 0 {
+                // The Honda profile throttles same-road updates for one second.
+                if mode == HudMode::Time {
+                    let due = link.metadata_state().hud.as_ref().unwrap().due;
+                    sleep_until(due).await;
+                }
+                next_hud_step(&link);
+            }
+            let turn = NextTurn::decode_time(&hu.expect(id::NEXT_TURN).await.body).unwrap();
+            if mode == HudMode::Time {
+                assert_eq!(turn.detail, TurnDetail::TimeSeconds(value.into()));
+            } else {
+                assert_eq!(turn.next_turn, i32::from(value));
+            }
+        }
+        link.diagnostic_hud(HudRequest {
+            mode: HudMode::Stop,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            NextTurn::decode_time(&hu.expect(id::NEXT_TURN).await.body)
+                .unwrap()
+                .action,
+            3
+        );
+        assert!(link.metadata_state().hud.is_none());
+    }
+}
+
+#[tokio::test]
+async fn hud_guide_preserves_show_through_hide_when_writer_is_stalled() {
+    let (link, _) = fixture();
+    let (tx, mut rx) = mpsc::channel(5);
+    link.metadata_state().guide_tx = Some(tx);
+    let req = HudRequest {
+        mode: HudMode::Assistant,
+        ..Default::default()
+    };
+    link.diagnostic_hud(req).await.unwrap();
+    for _ in 0..4 {
+        next_hud_step(&link);
+    }
+    assert!(link.diagnostic_hud(req).await.is_err());
+    for action in [1, 2, 2, 2, 3] {
+        assert_eq!(rx.try_recv().unwrap().action, action);
+    }
+    link.diagnostic_hud(req).await.unwrap();
+    assert_eq!(rx.try_recv().unwrap().action, 1);
+}
+
+#[tokio::test]
+async fn hud_rejects_audio_while_running_and_remains_stoppable() {
+    let (link, monitor) = fixture();
+    let mut hu = start_hud(&link, HudMode::Arrows).await;
+    hu.expect(id::NEXT_TURN).await;
+    let (actions, receiver) = mpsc::channel(1);
+    let worker = tokio::spawn(link.clone().diagnostics(receiver, monitor));
+    let (reply, result) = oneshot::channel();
+    actions
+        .send(DiagnosticAction::RecordCh5 { reply })
+        .await
+        .unwrap();
+    assert!(result.await.unwrap().is_err());
+    assert!(!link.microphone_requested());
+    let (reply, result) = oneshot::channel();
+    actions
+        .send(DiagnosticAction::TestHud {
+            request: HudRequest {
+                mode: HudMode::Stop,
+                ..Default::default()
+            },
+            reply,
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.await.unwrap().unwrap()["stopped"], true);
+    assert!(link.metadata_state().hud.is_none());
+    drop(actions);
+    worker.await.unwrap().unwrap();
+}

@@ -268,6 +268,8 @@ pub(crate) struct Metadata {
     epoch: u64,
     active: bool,
     navigation: Option<Navigation>,
+    pub(crate) guide_tx: Option<tokio::sync::mpsc::Sender<openlife_md::wire::AssistantGuide>>,
+    pub(crate) hud: Option<crate::diagnostics::probes::hud::DiagnosticHud>,
     pub(crate) adapter: MetadataAdapter,
 }
 
@@ -278,6 +280,8 @@ impl Default for Metadata {
             epoch: 0,
             active: false,
             navigation: None,
+            guide_tx: None,
+            hud: None,
             adapter: MetadataAdapter::new(crate::proxy_rpc::nav::DISPLAY_ID),
         }
     }
@@ -288,8 +292,21 @@ impl Metadata {
         self.adapter.navigation_active(Instant::now())
     }
 
+    pub(crate) fn navigation_pending(&self) -> bool {
+        self.navigation
+            .as_ref()
+            .is_some_and(|nav| nav.pending.iter().any(Option::is_some))
+    }
+
     pub(crate) fn navigation(&mut self, link: &CarManager, event: HostNavigation, reason: &'static str) {
         use HostNavigation::*;
+        let interrupted_test = self.hud.take().is_some_and(|hud| match hud.hide_guide() {
+            Ok(hidden) => !hidden,
+            Err(error) => {
+                log::warn!("withdraw diagnostic guide on phone navigation: {error:#?}");
+                false
+            }
+        });
         link.timeline("app", "navigation.generated", || {
             let (kind, route_id) = identity(&event);
             let mut fields = json!({
@@ -326,6 +343,15 @@ impl Metadata {
                 discard(link, turn.take(), "withdrawn");
             }
             RouteStarted(_) => {
+                // End the test first, even if the queued phone start is later
+                // withdrawn before it can reach the head unit.
+                if interrupted_test {
+                    withdraw.get_or_insert(Pending {
+                        epoch: self.epoch,
+                        event: RouteEnded(crate::diagnostics::probes::hud::TEST_ROUTE),
+                        retries: 0,
+                    });
+                }
                 discard(link, start.replace(pending), "replaced");
                 discard(link, turn.take(), "route_started");
             }

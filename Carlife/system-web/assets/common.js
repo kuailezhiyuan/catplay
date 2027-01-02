@@ -434,7 +434,13 @@
   async function download(path, filename, timeout = 30000, body) {
     const result = await request(path,body,{type:'blob',timeout});
     if (result.status === 202) throw new Error('导出请求已受理，文件尚未生成，请稍后重试。');
-    const url = URL.createObjectURL(result.data), link = doc.createElement('a'); link.href = url; link.download = filename; doc.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+    saveBlob(result.data, filename);
+  }
+  function saveBlob(blob, filename) {
+    const url = URL.createObjectURL(blob), link = doc.createElement('a');
+    link.href = url; link.download = filename;
+    doc.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
   if (byId('hu-sample')) byId('hu-sample').addEventListener('click', async () => {
     if (!appOnline || appBusy) return;
@@ -447,6 +453,80 @@
       show('hu-sample-result', '下载失败：'+errorText(error));
     } finally { appBusy = false; gates(); }
   });
+  const hudNotes = [];
+  const hudArrow = byId('hud-arrow');
+  if (hudArrow) {
+    for (const code of [1,2,3,4,5,6,7,8,9,10,11,12,24,29,30]) {
+      const option = doc.createElement('option');
+      option.value = String(code);
+      option.textContent = '箭头 ' + code;
+      hudArrow.append(option);
+    }
+    byId('hud-export').addEventListener('click', () => {
+      try {
+        const records = hudNotes.map(({time,params,note}) => ({time,params,observed:note.value}));
+        saveBlob(new Blob([json(records)], {type:'application/json'}), 'hud-feedback.json');
+        show('hud-export-result', `已请求下载 ${records.length} 条记录，请确认文件已保存。`);
+      } catch (error) {
+        report('导出 HUD 记录失败',error);
+        show('hud-export-result', `导出失败：${errorText(error)}`);
+      }
+    });
+    byId('hud-clear').addEventListener('click', () => {
+      if (!root.confirm('清空本页所有 HUD 观察记录？不会停止车机测试。')) return;
+      hudNotes.length = 0;
+      byId('hud-notes').replaceChildren();
+      updateHudCount();
+    });
+  }
+  function updateHudCount() {
+    show('hud-count',hudNotes.length);
+    byId('hud-export').disabled = byId('hud-clear').disabled = !hudNotes.length;
+    show('hud-export-result','');
+  }
+  function addHudNote(button,params) {
+    const label = doc.createElement('label'), note = doc.createElement('textarea');
+    let title = button.textContent;
+    if (params.mode === 'turn') title += ` · 编号 ${params.next_turn}`;
+    if (params.mode === 'assistant') title += ` · 类型 ${params.assistant_type} / 标志 ${params.traffic_sign_type} / 测速 ${params.camera_speed}`;
+    label.textContent = `${now()} · ${title}`;
+    note.rows = 2;
+    note.placeholder = '实际显示、未显示或异常现象…';
+    label.append(note);
+    byId('hud-notes').prepend(label);
+    hudNotes.push({time:new Date().toISOString(),params,note});
+    updateHudCount();
+  }
+  async function runHud(button) {
+    const mode = button.dataset.hud, params = {mode};
+    if (mode === 'turn') params.next_turn = Number(hudArrow.value || 7);
+    if (mode === 'assistant') {
+      for (const input of doc.querySelectorAll('[data-hud-field]')) {
+        if (!input.reportValidity()) return;
+        params[input.dataset.hudField] = Number(input.value);
+      }
+    }
+    appBusy = true; gates();
+    show('hud-result',mode === 'stop' ? '正在停止 HUD 测试…' : '正在发送 HUD 测试…');
+    show('hud-raw','等待响应…');
+    try {
+      const body = mode === 'turn' && !hudArrow.value ? {} : params;
+      const {status,data} = await request('/carlife/api/diag/test_hud',body,{timeout:16000});
+      show('hud-raw',json(data));
+      if (status === 202) show('hud-result','测试请求已受理，尚未收到完成结果。');
+      else if (mode === 'stop') show('hud-result',data?.stopped === true
+        ? '主程序已停止 HUD 测试，请核对车机显示。' : '主程序未确认停止，请查看原始结果。');
+      else if (data?.queued === true) {
+        show('hud-result','已入队，尚未确认车机显示。请观察并记录，等自动结束或停止后再试。');
+        addHudNote(button,params);
+      } else show('hud-result','主程序未确认 HUD 测试入队，请查看原始结果。');
+    } catch (error) {
+      const context = mode === 'stop' ? '停止 HUD 测试失败' : 'HUD 测试失败';
+      report(context,error);
+      show('hud-raw',errorText(error));
+      show('hud-result',`${context}：${errorText(error)}`);
+    } finally { appBusy = false; gates(); }
+  }
   const probePath = '/carlife/api/diag/ch4_ch5_duplex';
   function probeSummary(mode, data) {
     const count = n => Number.isSafeInteger(n) && n >= 0;
@@ -497,6 +577,7 @@
   });
   for (const button of doc.querySelectorAll('[data-hardware]')) button.addEventListener('click', async () => {
     if (!appOnline || !huReady || appBusy) return;
+    if (button.dataset.hud) return runHud(button);
     const id = button.id, mode = button.dataset.probe;
     if (id === 'record' && !root.confirm('开始录制 5 秒车机 CH5 麦克风音频并下载 WAV？请告知车内人员。录音不会放进系统诊断包。')) return;
     appBusy = true; gates();
@@ -518,7 +599,6 @@
       }
       const defaultSummary = '已收到真实测试结果，请结合原始结果和车机表现判断。';
       const hardwareActions = {
-        hud: {path: '/carlife/api/diag/test_hud', body: {}, summary: defaultSummary},
         'recover-main-audio': {path: '/carlife/api/diag/recover_main_audio', body: {mode: 'take'}, summary: '已执行 TakeMainAudio → UntakeMainAudio 恢复 CarPlay 主音频。'},
         'borrow-main-audio': {path: '/carlife/api/diag/recover_main_audio', body: {mode: 'borrow'}, summary: '已执行 BorrowMainAudio → UnborrowMainAudio 借还 CarPlay 主音频。'},
       };

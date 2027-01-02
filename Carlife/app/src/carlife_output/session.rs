@@ -276,7 +276,14 @@ impl Host {
             screen: self.screen_chosen(),
             ..Default::default()
         };
-        run_transport(transport, &machine, None, &ports).await?;
+        // One complete guide sequence per connection, including its hide.
+        let (tx, rx) = tokio::sync::mpsc::channel(5);
+        self.link.metadata_state().guide_tx = Some(tx);
+        let (transport, guides) = super::assistant_guide::attach(transport, rx);
+        tokio::select! {
+            result = run_transport(transport, &machine, None, &ports) => result?,
+            result = guides => result?,
+        }
         Ok(())
     }
 }

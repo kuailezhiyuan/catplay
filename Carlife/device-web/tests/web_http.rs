@@ -559,6 +559,34 @@ async fn failed_bluez_reset_does_not_report_success_or_overwrite_configuration()
 }
 
 #[tokio::test]
+async fn hud_modes_forward_only_supported_requests() {
+    let dir = TempDir::new();
+    let (state, mut actions, _restart) = state(dir.0.join("config.toml"));
+    let path = "/carlife/api/diag/test_hud";
+    for body in [
+        json!({"mode":"unknown"}), json!({"icon":"upload"}), json!({"next_turn":0}),
+        json!({"mode":"assistant","assistant_type":256}), json!({"mode":"assistant","camera_speed":121}),
+        json!({"mode":"icon","next_turn":7}), json!({"mode":"turn","traffic_sign_type":1}),
+    ] {
+        assert_eq!(status(&exchange(state.clone(), request("POST", path, Some(&body))).await), 400);
+    }
+    for (mode, expected) in [
+        ("distance", HudMode::Distance), ("icon", HudMode::Icon), ("assistant", HudMode::Assistant),
+        ("road", HudMode::Road), ("arrows", HudMode::Arrows), ("time", HudMode::Time), ("stop", HudMode::Stop),
+    ] {
+        let req = request("POST", path, Some(&json!({"mode":mode})));
+        let (response, ()) = tokio::join!(exchange(state.clone(), req), async {
+            let DiagnosticAction::TestHud { request, reply } = actions.recv().await.unwrap() else {
+                panic!("expected HUD action")
+            };
+            assert_eq!(request.mode, expected);
+            reply.send(Ok(json!({"queued":true}))).unwrap();
+        });
+        assert_eq!(status(&response), 200);
+    }
+}
+
+#[tokio::test]
 async fn diagnostics_forward_real_action_results_and_return_unattached_error() {
     let dir = TempDir::new();
     let (state, mut actions, _restart) = state(dir.0.join("config.toml"));
@@ -568,7 +596,10 @@ async fn diagnostics_forward_real_action_results_and_return_unattached_error() {
             _ => panic!("wrong diagnostic action"),
         }
         match actions.recv().await.unwrap() {
-            DiagnosticAction::TestHud { reply } => reply
+            DiagnosticAction::TestHud {
+                request: HudRequest { mode: HudMode::Turn, .. },
+                reply,
+            } => reply
                 .send(Ok(json!({"source":"test-fixture","sent_messages":3})))
                 .unwrap(),
             _ => panic!("wrong diagnostic action"),
@@ -697,14 +728,27 @@ async fn action_queue_and_reply_deadline_are_bounded() {
     let (state, _actions, _restart) = state(dir.0.join("config.toml"));
     for _ in 0..8 {
         let (reply, _rx) = oneshot::channel();
-        enqueue(&state, DiagnosticAction::TestHud { reply }).unwrap();
+        enqueue(
+            &state,
+            DiagnosticAction::TestHud {
+                request: Default::default(),
+                reply,
+            },
+        )
+        .unwrap();
     }
     let (reply, _rx) = oneshot::channel();
     assert_eq!(
-        enqueue(&state, DiagnosticAction::TestHud { reply })
-            .err()
-            .unwrap()
-            .status,
+        enqueue(
+            &state,
+            DiagnosticAction::TestHud {
+                request: Default::default(),
+                reply
+            }
+        )
+        .err()
+        .unwrap()
+        .status,
         503
     );
     let (sender, receiver) = oneshot::channel::<AppResult<Value>>();

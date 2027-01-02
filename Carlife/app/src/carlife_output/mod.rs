@@ -1,3 +1,4 @@
+mod assistant_guide;
 mod ea_framing;
 pub mod native_bridge;
 mod native_profile;

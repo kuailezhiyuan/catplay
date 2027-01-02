@@ -80,9 +80,60 @@
 
 <section class="card wide"><h2>音频与麦克风计数</h2><div id="audio-metrics" class="metrics"><p class="hint">尚未读取音频计数</p></div><dl><dt>麦克风请求</dt><dd id="mic-requested">尚未读取</dd><dt>CH5 启动已写入</dt><dd id="mic-written">尚未读取</dd><dt>麦克风队列样本</dt><dd id="mic-queue">尚未读取</dd><dt>填充静音样本</dt><dd id="mic-silence">尚未读取</dd></dl></section>
 
-<section class="card"><h2>真实硬件测试</h2><p class="hint">请停车并调低音量，连接 CarLife 后每次只运行一项。使用麦克风前请告知车内人员。</p><div class="actions"><button id="duplex" data-hardware data-app disabled>CH4 / CH5 双向测试</button><button id="hud" class="secondary" data-hardware data-app disabled>发送 HUD 测试</button><button id="record" class="secondary" data-hardware data-app disabled>录制 5 秒 CH5 WAV</button><button id="recover-main-audio" class="secondary" data-hardware data-app disabled>恢复主音频 (Take)</button><button id="borrow-main-audio" class="secondary" data-hardware data-app disabled>借还主音频 (Borrow)</button></div><dl class="spaced"><dt>最近主音频恢复</dt><dd id="main-audio-recovery">尚无记录</dd><dt>恢复详情</dt><dd id="main-audio-recovery-detail">尚未执行</dd></dl><h3 class="spaced">CH3 媒体与 CH5 收音</h3><p class="hint">请先暂停音乐。测试时请持续对着车机麦克风说话，留意能否听到 3 秒测试音。</p><div class="actions"><button id="media-mic" data-probe="media_mic" data-hardware data-app disabled>CH3 媒体</button><button id="cancel-probe" class="danger" hidden disabled>停止测试</button></div><p id="hardware-result" class="notice" role="status">尚未运行</p><details><summary>硬件测试原始结果</summary><pre id="hardware-raw">尚未运行</pre></details></section>
+<section class="card"><h2>真实硬件测试</h2><p class="hint">请停车并调低音量，连接 CarLife 后每次只运行一项。使用麦克风前请告知车内人员。</p><div class="actions"><button id="duplex" data-hardware data-app disabled>CH4 / CH5 双向测试</button><button id="record" class="secondary" data-hardware data-app disabled>录制 5 秒 CH5 WAV</button><button id="recover-main-audio" class="secondary" data-hardware data-app disabled>恢复主音频 (Take)</button><button id="borrow-main-audio" class="secondary" data-hardware data-app disabled>借还主音频 (Borrow)</button></div><dl class="spaced"><dt>最近主音频恢复</dt><dd id="main-audio-recovery">尚无记录</dd><dt>恢复详情</dt><dd id="main-audio-recovery-detail">尚未执行</dd></dl><h3 class="spaced">CH3 媒体与 CH5 收音</h3><p class="hint">请先暂停音乐。测试时请持续对着车机麦克风说话，留意能否听到 3 秒测试音。</p><div class="actions"><button id="media-mic" data-probe="media_mic" data-hardware data-app disabled>CH3 媒体</button><button id="cancel-probe" class="danger" hidden disabled>停止测试</button></div>
+<p id="hardware-result" class="notice" role="status">尚未运行</p><details><summary>硬件测试原始结果</summary><pre id="hardware-raw">尚未运行</pre></details></section>
 
 <section class="card"><h2>样本与快捷入口</h2><p class="hint">车机握手样本保留本次主程序启动后的双向握手原文（最多 192 条、96 KiB）。重启或断电后清空，可能含设备标识和认证数据。</p><div class="actions"><button id="hu-sample" type="button" data-app disabled>下载车机样本 JSON</button><a class="button secondary" href="/system/diagnostics/">打开诊断</a><a class="button secondary" href="/system/">打开系统</a></div><p id="hu-sample-result" role="status"></p></section>
+
+<section class="card wide hud">
+<h2>HUD 停车测试</h2>
+<p class="hint">仅限停车且未导航时使用。每次发一项，等自动结束或点「停止 HUD」再继续。</p>
+<div class="fields spaced">
+<div>
+<div class="hud-buttons">
+<select id="hud-arrow" aria-label="单次转向编号"><option value="">默认左转 · 7</option></select>
+<button id="hud" data-hud="turn" data-hardware data-app disabled>单次转向</button>
+<button id="hud-arrows" class="secondary" data-hud="arrows" data-hardware data-app disabled>箭头轮播 <small>15 种 · 每种 3 秒</small></button>
+<button id="hud-icon" class="secondary" data-hud="icon" data-hardware data-app disabled>PNG 图标 <small>左转 7 或星形 · 5 秒</small></button>
+<button id="hud-distance" class="secondary" data-hud="distance" data-hardware data-app disabled>剩余距离 <small>1000 米起 · 每秒减 100</small></button>
+<button id="hud-time" class="secondary" data-hud="time" data-hardware data-app disabled>剩余时间 <small>15 / 10 / 5 / 0 秒</small></button>
+<button id="hud-road" class="secondary" data-hud="road" data-hardware data-app disabled>路名截字 <small>10 组 · 每组 4 秒</small></button>
+<button id="hud-stop" class="danger" data-hud="stop" data-hardware data-app disabled>停止 HUD</button>
+</div>
+<p class="hint">轮播时路名显示箭头编号。剩余时间每 2 秒更新。请记下路名最后一个可见字，以及仪表有没有自己加上“左转进入”。</p>
+<details><summary>对照路名原文</summary>
+<ol>
+<li>大福路</li><li>中山路</li>
+<li>左转进入黄台南路高架桥</li><li>进入 黄台南路高架桥</li><li>黄台南路高架桥</li>
+<li>一二三四五六七八九十甲乙</li><li>123456789ABCDE</li>
+<li>·●●· 大福路</li><li>←[↑][↑]→</li><li>中山路 18:30</li>
+</ol><p class="hint">以上是适配前的文字。本田模式预计第 3 组发到“架”，第 6 组发到“十”。最后三组只测试字符显示。</p></details>
+<p class="hint">辅助提示使用模拟数据，不是实际路况。</p>
+<details><summary>辅助提示 · 实验性 0x10047</summary>
+<p class="hint">独立模拟消息，类型编号含义未确认。剩余距离从 300 米起，每 2 秒减 100 米，显示 0 米后隐藏。</p>
+<div class="hud-params">
+<label>辅助类型<input id="hud-assistant-type" data-hud-field="assistant_type" type="number" inputmode="numeric" min="0" max="255" value="1" required></label>
+<label>标志类型<input id="hud-sign-type" data-hud-field="traffic_sign_type" type="number" inputmode="numeric" min="0" max="255" value="0" required></label>
+<label>测速值<input id="hud-speed" data-hud-field="camera_speed" type="number" inputmode="numeric" min="0" max="120" value="60" required></label>
+</div>
+<p class="hint">类型 0–255，测速值 0–120。</p>
+<button id="hud-assistant" class="secondary" data-hud="assistant" data-hardware data-app disabled>发送辅助提示</button>
+</details>
+</div>
+<div>
+<p id="hud-result" class="notice" role="status">尚未运行</p>
+<details><summary>HUD 原始结果</summary><pre id="hud-raw">尚未运行</pre></details>
+<h3>车机观察记录（<span id="hud-count">0</span>）</h3>
+<p class="hint">每次入队后可填写实际显示。记录只在本页，不上传，刷新前请导出。</p>
+<div class="actions">
+<button id="hud-export" disabled>导出 JSON</button>
+<button id="hud-clear" class="secondary" disabled>清空记录</button>
+</div>
+<p class="hint" id="hud-export-result" role="status"></p>
+<div id="hud-notes" class="stack"></div>
+</div>
+</div>
+</section>
 </div>
 
 <details><summary>按键与触控</summary><p class="hint">主程序调试模式：<span id="debug-mode">尚未读取</span>。要记录新事件，请到<a href="/system/diagnostics/">日志诊断</a>开始详细采集。</p><h3>最近按键 / HID</h3><pre id="keys">尚未读取</pre><h3>触控</h3><pre id="touch">尚未读取</pre></details>

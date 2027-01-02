@@ -113,6 +113,15 @@ class ProtocolTests(unittest.TestCase):
         next_turn = Message(1, 0x10030, pb((1, 2), (2, 7), (3, "世纪大道"), (4, 500), (5, 250), (6, 60)))
         decoded = decode_control(next_turn)
         self.assertEqual((decoded["nextTurn"], decoded["roadName"], decoded["remainDistance_m"]), (7, "世纪大道", 250))
+        self.assertEqual(decoded["time_s"], 60)
+        icon = (Path(__file__).resolve().parents[3] / "app/src/diagnostics/hud-star.png").read_bytes()
+        self.assertLess(len(icon), 3072)
+        fields = [(1, 1), (2, 7), (3, "HUD test"), (4, 500), (5, 300)]
+        decoded = decode_control(Message(1, 0x10030, pb(*fields, (6, icon))))
+        self.assertEqual((decoded["png_width"], decoded["png_height"], decoded["icon_bytes"]), (128, 128, len(icon)))
+        self.assertNotIn("time_s", decoded)
+        with self.assertRaises(ProtocolError):
+            decode_control(Message(1, 0x10030, pb(*fields)))
         for msg_id in (0x18043, 0x18045):
             decoded = decode_control(Message(1, msg_id, subscription()))
             self.assertEqual(decoded["schema"], "CarlifeSubscribeMobileCarLifeInfoList")

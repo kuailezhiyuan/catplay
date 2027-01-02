@@ -21,6 +21,7 @@ class Element {
   removeAttribute(key) { delete this.attributes[key]; }
   addEventListener(type,handler) { this.handlers[type] = handler; }
   append(...elements) { this.children.push(...elements); }
+  prepend(...elements) { this.children.unshift(...elements); }
   replaceChildren(...elements) { this.children = elements; }
   setCustomValidity(message) { this.validity = message; }
   reportValidity() { return !this.validity; }
@@ -38,7 +39,7 @@ function pageHarness(page, fetcher) {
   const on = (key,callback) => { (listeners[key] ||= new Set()).add(callback); events[key] = () => { for (const cb of listeners[key]) cb(); }; };
   const off = (key,callback) => listeners[key]?.delete(callback);
   const doc = {hidden:false, addEventListener:(event,callback)=>on('doc:'+event,callback), removeEventListener:(event,callback)=>off('doc:'+event,callback), body: elements.find(e=>e.tagName === 'BODY'), getElementById: id => elements.find(e=>e.id === id), querySelectorAll: selector => elements.filter(e=>e.hasAttribute(selector.slice(1,-1))), createElement: tag => new Element(tag)};
-  const context = {document:doc, crypto:{getRandomValues:bytes=>webcrypto.getRandomValues(bytes)}, fetch:async (...args) => {calls.push(args); return fetcher(...args);}, console:{error:(...args)=>errors.push(args)}, AbortController, Error, Date, URL, confirm:()=>true, setTimeout:(callback,ms)=> {timers.push({callback,ms});return timers.length;}, clearTimeout:id=>{if(timers[id-1])timers[id-1].cancelled=true;}, addEventListener:on, removeEventListener:off};
+  const context = {document:doc, crypto:{getRandomValues:bytes=>webcrypto.getRandomValues(bytes)}, fetch:async (...args) => {calls.push(args); return fetcher(...args);}, console:{error:(...args)=>errors.push(args)}, AbortController, Error, Date, URL, Blob, confirm:()=>true, setTimeout:(callback,ms)=> {timers.push({callback,ms});return timers.length;}, clearTimeout:id=>{if(timers[id-1])timers[id-1].cancelled=true;}, addEventListener:on, removeEventListener:off};
   vm.runInNewContext(source,context,{filename:'common.js'});
   return {doc,events,timers,errors,calls,settle: async()=> {for(let i=0;i<12;i++) await new Promise(resolve=>setImmediate(resolve));}};
 }
@@ -117,6 +118,7 @@ test('CarLife live response does not enable detached hardware, then failure pres
     return reply(carlifeStatus);
   }); await harness.settle();
   assert.equal(harness.doc.getElementById('video-frames').textContent,'0'); assert.equal(harness.doc.getElementById('duplex').disabled,true); assert.match(harness.doc.getElementById('phone-state').textContent,/等待手机连接/);
+  for (const button of harness.doc.querySelectorAll('[data-hud]')) assert.equal(button.disabled,true);
   offline=true; const timer=harness.timers.find(t=>t.ms===2000); assert.ok(timer); await timer.callback(); await harness.settle();
   assert.match(harness.doc.getElementById('carlife-updated').textContent,/陈旧数据/); assert.equal(harness.doc.getElementById('video-frames').textContent,'0');
 });
@@ -650,6 +652,119 @@ test('probe conflicts and invalid statistics are visible and never reported as s
     assert.equal(byId('media-mic').disabled,false);
   }
   assert.equal(h.errors.length,3);
+});
+test('HUD buttons send distinct requests and report queueing without confirming the display',async()=>{
+  const data = {queued:true,subscribed:true,peer_display_confirmed:false};
+  for (const [id,body] of [['hud',{}],['hud-distance',{mode:'distance'}],['hud-icon',{mode:'icon'}],
+    ['hud-arrows',{mode:'arrows'}],['hud-road',{mode:'road'}],['hud-time',{mode:'time'}],
+    ['hud-assistant',{mode:'assistant',assistant_type:1,traffic_sign_type:0,camera_speed:60}]]) {
+    const h = await hardwareHarness(()=>reply(data));
+    const byId = h.doc.getElementById;
+    assert.equal(byId(id).disabled,false);
+    const pending = byId(id).click();
+    assert.equal(byId('cancel-probe').hidden,true);
+    assert.ok(h.doc.querySelectorAll('[data-hardware]').every(button=>button.disabled));
+    await pending;
+    const [url,options] = h.calls.at(-1);
+    assert.equal(url,'/carlife/api/diag/test_hud');
+    assert.equal(options.method,'POST');
+    assert.equal(options.headers['X-P2L-Control'],'1');
+    assert.deepEqual(JSON.parse(options.body),body);
+    assert.match(byId('hud-result').textContent,/已入队.*尚未确认车机显示.*自动结束/);
+    assert.deepEqual(JSON.parse(byId('hud-raw').textContent),data);
+    assert.equal(byId('hud-count').textContent,'1');
+    assert.deepEqual(h.errors,[]);
+  }
+});
+test('HUD requests distinguish active navigation, pending acceptance and unconfirmed queueing',async()=>{
+  let response = reply('active navigation owns the HUD',409);
+  const h = await hardwareHarness(()=>response);
+  const byId = h.doc.getElementById;
+  await byId('hud-distance').click();
+  assert.match(byId('hud-result').textContent,/测试失败.*409.*active navigation/);
+  assert.equal(h.errors.length,1);
+  response = reply({accepted:true},202);
+  await byId('hud-icon').click();
+  assert.match(byId('hud-result').textContent,/已受理.*尚未收到/);
+  response = reply({queued:false});
+  await byId('hud-icon').click();
+  assert.match(byId('hud-result').textContent,/未确认 HUD 测试入队/);
+  assert.equal(byId('hud-notes').children.length,0);
+  assert.equal(byId('hud-export').disabled,true);
+});
+test('HUD stop uses its own command and requires confirmation, independent of audio cancellation',async()=>{
+  let response = reply('busy',409);
+  const h = await hardwareHarness(()=>response);
+  const byId = h.doc.getElementById;
+  for (const [replyValue,expected] of [
+    [response,/停止 HUD 测试失败.*409/], [reply({queued:true}),/未确认停止/],
+    [reply({stopped:true},202),/已受理/], [reply({stopped:true}),/已停止 HUD 测试/]
+  ]) {
+    response = replyValue;
+    await byId('hud-stop').click();
+    const [url,options] = h.calls.at(-1);
+    assert.equal(url,'/carlife/api/diag/test_hud');
+    assert.equal(options.method,'POST');
+    assert.deepEqual(JSON.parse(options.body),{mode:'stop'});
+    assert.match(byId('hud-result').textContent,expected);
+    assert.equal(byId('hud-stop').disabled,false);
+    assert.equal(byId('cancel-probe').hidden,true);
+    assert.equal(byId('hud-notes').children.length,0);
+  }
+  assert.equal(h.errors.length,1);
+});
+test('HUD feedback preserves each submitted case and observation across stop and exports only locally',async()=>{
+  const h = await hardwareHarness((_,options)=>{
+    const {mode} = JSON.parse(options.body);
+    return reply(mode==='stop' ? {stopped:true} : {mode,queued:true,peer_display_confirmed:false});
+  });
+  const byId = h.doc.getElementById;
+  assert.deepEqual(byId('hud-arrow').children.map(o=>Number(o.value)),[1,2,3,4,5,6,7,8,9,10,11,12,24,29,30]);
+  const cases = [];
+  for (const code of [24,30]) {
+    byId('hud-arrow').value = String(code);
+    await byId('hud').click();
+    const params = {mode:'turn',next_turn:code};
+    assert.deepEqual(JSON.parse(h.calls.at(-1)[1].body),params);
+    const observed = code===24 ? '显示箭头' : '无显示';
+    byId('hud-notes').children[0].children[0].value = observed;
+    cases.push({params,observed});
+  }
+  const before = h.calls.length;
+  byId('hud-speed').setCustomValidity('超出范围');
+  await byId('hud-assistant').click();
+  assert.equal(h.calls.length,before);
+  byId('hud-speed').setCustomValidity('');
+  byId('hud-assistant-type').value = '0';
+  byId('hud-sign-type').value = '255';
+  byId('hud-speed').value = '120';
+  await byId('hud-assistant').click();
+  const params = {mode:'assistant',assistant_type:0,traffic_sign_type:255,camera_speed:120};
+  assert.deepEqual(JSON.parse(h.calls.at(-1)[1].body),params);
+  byId('hud-speed').value = '60';
+  await byId('hud-stop').click();
+  assert.equal(byId('hud-count').textContent,'3');
+  const observed = '限速 120\n<未隐藏>';
+  byId('hud-notes').children[0].children[0].value = observed;
+  cases.push({params,observed});
+  const callCount = h.calls.length;
+  assert.equal(byId('hud-export').disabled,false);
+  await byId('hud-export').click();
+  const link = h.doc.body.children.at(-1);
+  assert.equal(link.download,'hud-feedback.json');
+  const blob = require('node:buffer').resolveObjectURL(link.href);
+  const records = JSON.parse(await blob.text());
+  assert.deepEqual(records.map(({params,observed})=>({params,observed})),cases);
+  assert.ok(records.every(record=>Number.isFinite(Date.parse(record.time))));
+  assert.match(byId('hud-export-result').textContent,/下载 3 条记录/);
+  for(const timer of h.timers.filter(t=>t.ms===60000))timer.callback();
+  await byId('hud-clear').click();
+  assert.equal(byId('hud-notes').children.length,0);
+  assert.equal(byId('hud-count').textContent,'0');
+  assert.equal(byId('hud-export').disabled,true);
+  assert.equal(byId('hud-clear').disabled,true);
+  assert.equal(h.calls.length,callCount);
+  assert.deepEqual(h.errors,[]);
 });
 test('original duplex and HUD keep empty POST bodies, recording still downloads WAV without a stop button',async()=>{
   const h=await hardwareHarness(url=>url.endsWith('.wav') ? {ok:true,status:200,blob:async()=>new Blob(['RIFF'])} : reply({}));

@@ -45,7 +45,6 @@ pub(crate) struct Inner {
     pub(super) video_source: Mutex<VideoSource>,
     pub(crate) input: Input,
     pub(super) pairing: Pairing,
-    pub(crate) diagnostic_navigation_until_ms: AtomicU64,
     pub(crate) tbt_subscribed: AtomicBool,
     assistant_mode: std::sync::atomic::AtomicU8,
     channel: Mutex<ChannelState>,
@@ -391,7 +390,6 @@ impl CarManager {
             video_source: Mutex::new(VideoSource::default()),
             input: Input::default(),
             pairing: Pairing::default(),
-            diagnostic_navigation_until_ms: AtomicU64::new(0),
             tbt_subscribed: AtomicBool::new(false),
             assistant_mode: std::sync::atomic::AtomicU8::new(assistant_mode_code(assistant_mode)),
             channel: Mutex::new(ChannelState {
@@ -755,11 +753,8 @@ impl CarManager {
                     next_request = Instant::now();
                 }
                 self.drive_metadata()?;
-                if let Err(error) = self.expire_diagnostic_hud() {
-                    monitor.error("expire CarLife HUD diagnostic", &error);
-                    self.0
-                        .diagnostic_navigation_until_ms
-                        .store(0, Ordering::Release);
+                if let Err(error) = self.drive_diagnostic_hud() {
+                    monitor.error("advance CarLife HUD diagnostic", &error);
                 }
                 let now = Instant::now();
                 if now >= next_ui {
@@ -827,9 +822,7 @@ impl CarManager {
         inner.video_ready.store(false, Ordering::Release);
         inner.video_enabled.store(false, Ordering::Release);
         inner.tbt_subscribed.store(false, Ordering::Release);
-        inner
-            .diagnostic_navigation_until_ms
-            .store(0, Ordering::Release);
+        self.metadata_state().hud = None;
         inner.assistant_mode.store(
             assistant_mode_code(default_assistant_mode(self.config().siri_reply_channel)),
             Ordering::Release,

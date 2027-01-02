@@ -82,7 +82,10 @@ async fn bad_frame_eof_and_recording_disconnect_leave_one_service_ready_for_anot
     assert!(link.0.session.lock().unwrap().is_none());
     let (reply, result) = oneshot::channel();
     actions
-        .send(DiagnosticAction::TestHud { reply })
+        .send(DiagnosticAction::TestHud {
+            request: Default::default(),
+            reply,
+        })
         .await
         .unwrap();
     assert!(
