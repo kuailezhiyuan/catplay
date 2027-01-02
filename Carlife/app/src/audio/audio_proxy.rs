@@ -150,7 +150,7 @@ impl AudioPlayer for Player {
             AudioPlayerEvent::Pause => {
                 self.running = false;
                 if matches!(self.stream.role, Role::Media) {
-                    self.link.arbiter().note_media_pause(self.stream);
+                    self.link.arbiter().note_media_pause(&self.link, self.stream);
                 }
             }
             AudioPlayerEvent::Stop => {

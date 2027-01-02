@@ -5,18 +5,22 @@ use crate::{
     proxy_rpc::car_manager::CarManager,
     web::DiagnosticAction,
 };
-use lycarplay_carlife_audio::{PcmReport, PcmWriter};
-use openlife_md::{HostCommand, HostNavigation, NextTurn, RouteId, TurnDetail};
+use lycarplay_carlife_audio::{PcmFormat, PcmReport, PcmWriter, Role as PcmRole};
 use serde_json::json;
 use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Duration,
 };
 use tokio::sync::mpsc;
-const TEST_ROUTE: RouteId = RouteId(u64::MAX);
-use lycarplay_carlife_audio::{PcmFormat, Role as PcmRole};
 use tokio::time::{Instant as Deadline, sleep, sleep_until, timeout};
 
+pub(crate) mod hud;
+#[cfg(test)]
+use hud::TEST_ROUTE;
+#[cfg(test)]
+use crate::web::{HudMode, HudRequest};
+#[cfg(test)]
+use openlife_md::{HostCommand, HostNavigation, NextTurn, RouteId, TurnDetail};
 const POLL: Duration = Duration::from_millis(5);
 const RECORD_BYTES: usize = 16_000 * 2 * 5;
 
@@ -220,73 +224,6 @@ impl CarManager {
         }
         Ok(())
     }
-    pub(crate) fn expire_diagnostic_hud(&self) -> AppResult<()> {
-        let deadline = self
-            .0
-            .diagnostic_navigation_until_ms
-            .load(Ordering::Acquire);
-        if deadline != 0 && self.start().elapsed().as_millis() as u64 >= deadline {
-            let metadata = self.metadata_state();
-            if !metadata.route_active()
-                && let Err(error) = self.send_command(HostCommand::Navigation(HostNavigation::RouteEnded(TEST_ROUTE)))
-            {
-                if matches!(
-                    error.downcast_ref::<mpsc::error::TrySendError<HostCommand>>(),
-                    Some(mpsc::error::TrySendError::Full(_))
-                ) {
-                    log::debug!("retry OpenLife HUD diagnostic expiry on next tick: {error:#?}");
-                    return Ok(());
-                }
-                return Err(error);
-            }
-            self.0
-                .diagnostic_navigation_until_ms
-                .store(0, Ordering::Release);
-        }
-        Ok(())
-    }
-    async fn diagnostic_hud(&self) -> AppResult<serde_json::Value> {
-        self.require_diagnostic_hu()?;
-        // Honda requests TBT after NAVI_RUNNING. This test route expires even
-        // after HTTP cancellation and does not replace real navigation state.
-        {
-            let metadata = self.metadata_state();
-            if metadata.route_active() {
-                return Err("active navigation owns the HUD".into());
-            }
-            self.send_command(HostCommand::Navigation(HostNavigation::RouteStarted(TEST_ROUTE)))?;
-            self.0
-                .diagnostic_navigation_until_ms
-                .store(self.start().elapsed().as_millis() as u64 + 5000, Ordering::Release);
-        }
-        timeout(Duration::from_secs(2), async {
-            loop {
-                self.require_diagnostic_hu()?;
-                if self.0.tbt_subscribed.load(Ordering::Acquire) {
-                    return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(());
-                }
-                sleep(POLL).await;
-            }
-        })
-        .await
-        .map_err(|error| format!("HU has not started CarLife turn-by-turn subscription: {error}"))??;
-        let metadata = self.metadata_state();
-        if metadata.route_active() {
-            return Err("phone navigation interrupted HUD test".into());
-        }
-        self.send_command(HostCommand::Navigation(HostNavigation::TurnChanged(
-            TEST_ROUTE,
-            NextTurn {
-                action: 1,
-                next_turn: 7,
-                road_name: "LY8952 HUD test".into(),
-                total_distance: 500,
-                remaining_distance: 300,
-                detail: TurnDetail::TimeSeconds(0),
-            },
-        )))?;
-        Ok(json!({"queued":true,"subscribed":true,"peer_display_confirmed":false}))
-    }
     async fn diagnostic_duplex(&self, monitor: &Monitor) -> AppResult<serde_json::Value> {
         let mut capture = DiagnosticCapture::begin(self, monitor)?;
         let started = Deadline::now();
@@ -422,7 +359,7 @@ impl CarManager {
                 }
                 continue;
             }
-            if self.probe_running() {
+            if self.probe_running() || (!matches!(action, DiagnosticAction::TestHud { .. }) && self.metadata_state().hud.is_some()) {
                 reject_busy(action);
                 continue;
             }
@@ -433,10 +370,10 @@ impl CarManager {
             let mut run = std::pin::pin!(async {
                 match action {
                     DiagnosticAction::CancelProbe { .. } | DiagnosticAction::AudioProbe { .. } => unreachable!(),
-                    DiagnosticAction::TestHud { mut reply } => {
+                    DiagnosticAction::TestHud { request, mut reply } => {
                         let result = tokio::select! {
                             _ = reply.closed() => Err("HUD diagnostic cancelled by HTTP client".into()),
-                            result = self.diagnostic_hud() => result,
+                            result = self.diagnostic_hud(request) => result,
                         };
                         if let Err(error) = &result {
                             monitor.error("CarLife HUD diagnostic", error);
@@ -509,7 +446,7 @@ fn reject_busy(action: DiagnosticAction) {
         AudioProbe { reply, .. }
         | CancelProbe { reply, .. }
         | DuplexTest { reply }
-        | TestHud { reply }
+        | TestHud { reply, .. }
         | RecoverMainAudio { reply, .. } => reply.send(Err(error)).is_ok(),
         RecordCh5 { reply } => reply.send(Err(error)).is_ok(),
     };

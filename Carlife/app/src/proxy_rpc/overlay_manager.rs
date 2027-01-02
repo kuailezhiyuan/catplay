@@ -148,12 +148,27 @@ impl CarManager {
         // The HU can pause its display while the steering-wheel keys
         // still control music or invoke Siri on the same phone.
         if source.phone_ready() {
-            if let Some(phone) = shared.borrow() {
-                self.0.input.push(phone, event);
-            } else {
-                self.0.input.retire();
-                log::warn!("CarLife input has no active CarPlay session");
-            }
+            self.push_phone_input(shared, event);
+        }
+    }
+
+    pub(crate) fn route_iap2_media_key(&self, shared: &AirPlayServerShared, code: openlife_md::Command) {
+        let source = self
+            .0
+            .video_source
+            .lock()
+            .expect("video source mutex poisoned");
+        if source.owner.is_some() {
+            self.push_phone_input(shared, Event::Key { code });
+        }
+    }
+
+    fn push_phone_input(&self, shared: &AirPlayServerShared, event: Event) {
+        if let Some(phone) = shared.borrow() {
+            self.0.input.push(phone, event);
+        } else {
+            self.0.input.retire();
+            log::warn!("CarLife input has no active CarPlay session");
         }
     }
     pub(super) fn video(&self, bytes: Bytes, timestamp_ms: u32, idr: bool) -> bool {

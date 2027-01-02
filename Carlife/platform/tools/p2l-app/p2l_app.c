@@ -31,6 +31,7 @@
 #define DIAGNOSTIC_DIR "/persist/diagnostics"
 #endif
 #define PERSIST_READY STATE_DIR "/persist-ready"
+#define IPHONE_MODE STATE_DIR "/iphone-mode"
 #define NETWORK_READY STATE_DIR "/network-ready"
 #define CONTROL STATE_DIR "/app-control.sock"
 #ifndef USB_CONTROL
@@ -45,7 +46,7 @@
 static pid_t child;
 static int log_fd = -1, output_fd = -1;
 static size_t log_size;
-static bool desired, stopping, usb_pending = true, usb_waiting, business;
+static bool desired, stopping, usb_pending, usb_waiting, business, iphone_mode;
 static long long usb_retry_at, usb_deadline;
 static int last_exit = -1;
 static long long stop_at, retry_at, drain_until;
@@ -172,7 +173,7 @@ static void command(int server) {
     else if (!strcmp(request, "stop")) { desired = false; stop_child(); }
     else if (!strcmp(request, "start") || !strcmp(request, "restart")) {
         error = can_start();
-        if (!error) { desired = true; retry_at = 0; if (!child) { usb_pending = true; usb_retry_at = 0; } if (!strcmp(request, "restart")) stop_child(); }
+        if (!error) { desired = true; retry_at = 0; if (!child) { usb_pending = !iphone_mode; usb_retry_at = 0; } if (!strcmp(request, "restart")) stop_child(); }
     } else error = EINVAL;
     if (error) fprintf(stderr, "p2l-app: rejected control request: %s\n", strerror(error));
     status_json(response, sizeof(response), !error, error);
@@ -281,8 +282,13 @@ static int supervise(void) {
     if (sigaction(SIGTERM, &action, NULL) < 0 || sigaction(SIGINT, &action, NULL) < 0) fail("install supervisor signal handler");
     if (access(BUSINESS_MARKER, F_OK) == 0) business = true;
     else if (errno != ENOENT) fail("read business package marker " BUSINESS_MARKER);
+    if (access(IPHONE_MODE, F_OK) == 0) iphone_mode = true;
+    else if (errno != ENOENT) fail("read USB boot mode " IPHONE_MODE);
+    usb_pending = !iphone_mode;
     desired = business && can_start() == 0;
-    event(desired ? "supervisor ready; business autostart waits for USB baseline" : "supervisor ready; application initially stopped");
+    if (!desired) event("supervisor ready; application initially stopped");
+    else if (iphone_mode) event("supervisor ready; native CarLife starts without AOA reset");
+    else event("supervisor ready; business autostart waits for USB baseline");
     for (;;) {
         if (quitting) { desired = false; stop_child(); }
         if (output_fd >= 0) drain_output();
@@ -302,7 +308,7 @@ static int supervise(void) {
                 last_exit = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
                 if (!stopping && desired) save_abnormal_exit(child);
                 char message[96]; snprintf(message, sizeof(message), "application exited (%d)", last_exit); event(message);
-                child = 0; stopping = false; usb_pending = true; usb_waiting = false; usb_retry_at = 0; retry_at = now_ms() + RETRY_MS;
+                child = 0; stopping = false; usb_pending = !iphone_mode; usb_waiting = false; usb_retry_at = 0; retry_at = now_ms() + RETRY_MS;
                 drain_until = now_ms() + 1000;
                 if (output_fd >= 0) drain_output();
             } else if (stopping && now_ms() >= stop_at) {

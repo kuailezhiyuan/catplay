@@ -1,6 +1,10 @@
 pub type AppResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 mod audio;
 mod carlife_output;
+pub use carlife_output::native_bridge::{
+    AppToProbe, MAX_ARTWORK_BYTES, NATIVE_ARTWORK_PATH, NativeBridgeListener, NativeBridgeServerRx, NativeBridgeServerTx,
+    NativeMediaKey, NativeNowPlaying, NativePlaybackStatus, ProbeToApp,
+};
 mod diagnostics;
 mod prod_gadget;
 mod projection_led;

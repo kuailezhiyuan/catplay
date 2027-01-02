@@ -110,6 +110,8 @@ cargo test --locked -p catplay_hap --lib storage_file
 cargo test --locked -p catplay_bonjour --lib raw::mdns_announcer::tests
 ```
 
+电脑投屏和仪表联调默认使用 [OpenLife HU Web](tools/carlife-host/README.md)。运行 `Carlife/tools/carlife-host/hu-web 设备序列号`，打开 [模拟车机](http://127.0.0.1:8080/)，选择本田 20772104 和协议 2.0，点击「连接」和「订阅TBT」。
+
 [电脑端模拟车机测试](tools/carlife-host/README.md)和网页控制台测试分别使用 Python 3 和 Node.js。以下命令不会打开 USB 设备：
 
 ```sh

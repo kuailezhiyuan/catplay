@@ -60,6 +60,8 @@ pub trait CsmClientHandle: Send + Sync {
 
     fn send_file_reserve(&self) -> Option<u8>;
 
+    fn send_file_cancel_reserved(&self, _file_id: u8) {}
+
     fn send_file(&self, file_id: u8, file_type: u16, setup_data: &[u8], source: Vec<u8>);
 }
 

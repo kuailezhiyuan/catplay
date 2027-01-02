@@ -57,6 +57,25 @@ else
     log "identity/settings initialization failed ($rc); business services remain disabled"
     if [ -e /run/p2l/persist-ready ]; then must rm /run/p2l/persist-ready; fi
 fi
+# Snapshot the selection once, before init starts USB, the app and the Web console.
+if [ -e /run/p2l/persist-ready ] && [ -f /persist/p2l/usb-mode ]; then
+    if mode=$(cat /persist/p2l/usb-mode); then
+        case "$mode" in
+            iphone)
+                if [ -x /usr/sbin/p2l-iphone-probe ] && [ -x /usr/bin/catplay_c2a ]; then
+                    must touch /run/p2l/iphone-mode
+                    log "USB mode: iPhone probe"
+                else
+                    log "iPhone probe unavailable; starting Android AOA"
+                fi
+                ;;
+            aoa) ;;
+            *) log "invalid USB mode; starting Android AOA" ;;
+        esac
+    else
+        log "cannot read saved USB mode; starting Android AOA"
+    fi
+fi
 # Fixed identity is independent of radio startup and user display-name changes.
 if device_hostname=$(/usr/sbin/p2l-device hostname); then
     must hostname "$device_hostname"
@@ -69,7 +88,7 @@ must ip addr add 127.0.0.1/8 dev lo
 must ip link set lo up
 
 if mount -t configfs configfs /sys/kernel/config; then
-    log "configfs mounted; USB ADB starts under init supervision"
+    log "configfs mounted; USB starts under init supervision"
 else
     rc=$?
     log "configfs mount failed ($rc); boot watchdog remains armed for FEL recovery"

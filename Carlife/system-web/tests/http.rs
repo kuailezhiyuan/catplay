@@ -30,6 +30,8 @@ impl Fixture {
         let root = std::env::temp_dir().join(format!("p2l-http-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir_all(root.join("assets")).unwrap();
         fs::create_dir_all(root.join("run/logs")).unwrap();
+        fs::write(root.join("run/persist-ready"), "").unwrap();
+        fs::create_dir(root.join("persist")).unwrap();
         for name in ["system.html", "carlife.html", "diagnostics.html"] {
             fs::write(root.join("assets").join(name), format!("<!doctype html><title>{name}</title>")).unwrap();
         }
@@ -37,6 +39,8 @@ impl Fixture {
             ("device", include_str!("fixtures/device-helper.sh")),
             ("app", app.unwrap_or(include_str!("fixtures/app-helper.sh"))),
             ("reboot", include_str!("fixtures/reboot.sh")),
+            ("iphone-probe", "#!/bin/sh\nexit 1\n"),
+            ("usb-probe", "#!/bin/sh\necho \"MOCK_USB_PROBE $*\"\n"),
         ] {
             let path = root.join(name);
             fs::write(&path, source).unwrap();
@@ -45,9 +49,12 @@ impl Fixture {
         let config = Config {
             assets: root.join("assets"),
             runtime: root.join("run"),
+            persist_dir: root.join("persist"),
             diagnostics: root.join("history"),
             device_helper: root.join("device"),
             app_helper: root.join("app"),
+            iphone_probe_helper: root.join("iphone-probe"),
+            usb_probe_helper: root.join("usb-probe"),
             reboot: root.join("reboot"),
             dmesg: root.join("no-dmesg"),
             app_socket: root.join("app.sock"),
@@ -672,4 +679,108 @@ fn reading_a_manual_stop_never_creates_an_abnormal_exit_record() {
         !fixture.root.join("history").exists(),
         "status reads must not write their own interpretation of process exits"
     );
+}
+
+#[test]
+fn persistent_usb_mode_and_probe_usb_commands_and_bundle_inclusion() {
+    let fixture = Fixture::new(None);
+    let (code, body) = fixture.get("/system/api/usb-mode");
+    assert_eq!(code, 200);
+    let initial: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(initial["available"], true);
+    assert_eq!(initial["persist_ready"], true);
+    assert_eq!(initial["current_mode"], "aoa");
+    assert_eq!(initial["saved_mode"], "aoa");
+    assert_eq!(initial["requires_reboot"], false);
+
+    let (code, status_body) = fixture.get("/system/api/status");
+    assert_eq!(code, 200);
+    assert_eq!(serde_json::from_slice::<Value>(&status_body).unwrap()["usb_mode"], initial);
+
+    assert_eq!(request(fixture.address, "POST", "/system/api/usb-mode", Some(json!({"mode": "iphone"})), false).0, 403);
+    assert_eq!(fixture.post("/system/api/usb-mode", json!({"mode": "bad"})).0, 400);
+    assert_eq!(fixture.post("/system/api/iphone-probe/start", json!({"open_ea": true})).0, 404);
+    assert_eq!(fixture.post("/system/api/iphone-probe/stop", json!({})).0, 404);
+
+    let (code, body) = fixture.post("/system/api/usb-mode", json!({"mode": "iphone"}));
+    assert_eq!(code, 200);
+    let updated: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(updated["current_mode"], "aoa");
+    assert_eq!(updated["saved_mode"], "iphone");
+    assert_eq!(updated["requires_reboot"], true);
+    assert_eq!(fs::read_to_string(fixture.root.join("persist/usb-mode")).unwrap(), "iphone\n");
+
+    let (code, body) = fixture.get("/system/api/iphone-probe/status");
+    assert_eq!(code, 200);
+    let probe: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(probe["current_mode"], "aoa");
+    assert_eq!(probe["saved_mode"], "iphone");
+    assert_eq!(probe["requires_reboot"], true);
+    assert_eq!(fixture.post("/system/api/iphone-probe/usb", json!({"action":"lsusb"})).0, 409);
+
+    fs::write(fixture.root.join("run/iphone-mode"), "").unwrap();
+    fs::write(fixture.root.join("run/logs/adb.log"), "probe handshake").unwrap();
+    let (code, body) = fixture.get("/system/api/iphone-probe/status");
+    assert_eq!(code, 200);
+    let probe: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(probe["current_mode"], "iphone");
+    assert_eq!(probe["requires_reboot"], false);
+    assert_eq!(probe["log_tail"], "probe handshake");
+
+    fs::remove_file(fixture.root.join("run/persist-ready")).unwrap();
+    assert_eq!(fixture.post("/system/api/usb-mode", json!({"mode": "aoa"})).0, 503);
+    fs::write(fixture.root.join("run/persist-ready"), "").unwrap();
+
+    let (code, body) = fixture.post("/system/api/usb-mode", json!({"mode": "aoa"}));
+    assert_eq!(code, 200);
+    let pending: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(pending["saved_mode"], "aoa");
+    assert_eq!(pending["current_mode"], "iphone");
+    assert_eq!(pending["requires_reboot"], true);
+    assert_eq!(fs::read_to_string(fixture.root.join("persist/usb-mode")).unwrap(), "aoa\n");
+
+    assert_eq!(fixture.post("/system/api/iphone-probe/usb", json!({"action": "rm"})).0, 400);
+
+    let (code, body) = fixture.post("/system/api/iphone-probe/usb", json!({"action": "lsusb"}));
+    assert_eq!(code, 200);
+    assert!(serde_json::from_slice::<Value>(&body).unwrap()["output"].as_str().unwrap().contains("MOCK_USB_PROBE lsusb"));
+
+    let (code, body) = fixture.post("/system/api/iphone-probe/usb", json!({"action": "audio-list"}));
+    assert_eq!(code, 200);
+    assert!(serde_json::from_slice::<Value>(&body).unwrap()["output"].as_str().unwrap().contains("MOCK_USB_PROBE audio-list"));
+
+    let (code, body) = fixture.post("/system/api/iphone-probe/usb", json!({"action": "tone"}));
+    assert_eq!(code, 200);
+    assert!(serde_json::from_slice::<Value>(&body).unwrap()["output"].as_str().unwrap().contains("MOCK_USB_PROBE tone"));
+
+    fs::write(
+        fixture.root.join("usb-probe"),
+        "#!/bin/sh\necho 'snd_pcm_open(hw:0,0) failed: Device or resource busy' >&2\nexit 1\n",
+    )
+    .unwrap();
+    let (code, err_body) = fixture.post("/system/api/iphone-probe/usb", json!({"action": "tone"}));
+    assert_eq!(code, 503);
+    let err_text = serde_json::from_slice::<Value>(&err_body).unwrap()["error"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        err_text.contains("Device or resource busy"),
+        "expected stderr detail in error: {err_text}"
+    );
+    let saved_tone_log = fs::read_to_string(fixture.root.join("run/iphone-probe-tone.log")).unwrap();
+    assert!(saved_tone_log.contains("Device or resource busy"), "saved log: {saved_tone_log}");
+
+    let (code, bundle) = fixture.get("/system/api/diagnostics/bundle.tar.gz");
+    assert_eq!(code, 200);
+    let decoder = flate2::read::GzDecoder::new(bundle.as_slice());
+    let mut archive = tar::Archive::new(decoder);
+    let names: Vec<String> = archive
+        .entries()
+        .unwrap()
+        .map(|entry| entry.unwrap().path().unwrap().to_string_lossy().into_owned())
+        .collect();
+    for name in ["system/adb.log", "iphone-probe-lsusb.log", "iphone-probe-audio-list.log", "iphone-probe-tone.log"] {
+        assert!(names.iter().any(|n| n == name), "missing {name} in {names:?}");
+    }
 }

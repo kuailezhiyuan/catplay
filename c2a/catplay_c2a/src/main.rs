@@ -46,6 +46,17 @@ async fn main() {
     disable_jemalloc_thread_cache();
 
     println!("Booting!!");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--probe-iphone-ea") {
+        let exit_code = match catplay_c2a::run_iphone_probe(args[1..].to_vec()).await {
+            Ok(()) => 0,
+            Err(err) => {
+                eprintln!("iPhone EA probe failed: {err}");
+                1
+            }
+        };
+        exit(exit_code);
+    }
     #[cfg(feature = "output-carplay")]
     setup_prod_logger();
     #[cfg(feature = "output-carplay")]

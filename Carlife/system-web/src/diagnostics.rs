@@ -109,6 +109,7 @@ pub(crate) fn session_status(state: &State) -> Value {
     let mut value = session_json(&session);
     drop(session);
     value["sources"] = Value::Array(source_status(state));
+    value["iphone_probe"] = crate::iphone_probe::status(state);
     value
 }
 pub(crate) fn action(state: &Arc<State>, path: &str, body: &Value) -> Result<Value, (u16, String)> {
@@ -451,6 +452,12 @@ fn sources(config: &Config) -> Vec<Source> {
             name: name.into(),
             path: Some(config.runtime.join(name)),
         });
+    }
+    if config.runtime.join("iphone-mode").is_file() {
+        for action in crate::iphone_probe::USB_ACTIONS {
+            let name = format!("iphone-probe-{action}.log");
+            sources.push(Source { path: Some(config.runtime.join(&name)), name });
+        }
     }
     for tag in TAGS {
         for suffix in [".log", ".log.1"] {

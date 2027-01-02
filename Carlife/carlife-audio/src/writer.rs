@@ -123,7 +123,7 @@ impl PcmWriter {
     /// DEFAULT_CH4_RATE for the normal 16 kHz mono lane. The caller must own the
     /// selected lane exclusively until finish has succeeded (see crate docs).
     pub fn new(
-        mut send: impl FnMut(Packet) -> io::Result<()> + Send + Sync + 'static,
+        send: impl FnMut(Packet) -> io::Result<()> + Send + Sync + 'static,
         role: Role,
         input: PcmFormat,
         ch4_rate: u32,
@@ -137,6 +137,17 @@ impl PcmWriter {
                 sample_bits: 16,
             },
         };
+        Self::new_with_output(send, role, input, output)
+    }
+
+    /// Queues INIT immediately using an explicit caller-selected output format
+    /// (for example native USB media forwarding at the sink's hardware rate).
+    pub fn new_with_output(
+        mut send: impl FnMut(Packet) -> io::Result<()> + Send + Sync + 'static,
+        role: Role,
+        input: PcmFormat,
+        output: PcmFormat,
+    ) -> Result<Self, PcmError> {
         let resampler = Resampler::new(input, output)?;
         if let Err(source) = send(Packet::Format(output)) {
             let report = PcmReport {

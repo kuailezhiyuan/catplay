@@ -60,6 +60,6 @@ do_install() {
     install -d ${D}${sysconfdir}/p2l
     touch ${D}${sysconfdir}/p2l/business
 }
-# No upstream init.d startup or g-iphone package: the system app owner/USB manager owns this output.
-RDEPENDS:${PN} += "p2l-app"
+# Keep default AOA startup owned by p2l-app/usb-manager; ship g_iphone and probe tools for explicit testing.
+RDEPENDS:${PN} += "p2l-app p2l-usb-probe"
 FILES:${PN}:append = " ${datadir}/p2l/application-source.json ${sysconfdir}/p2l/business ${datadir}/licenses/catplay-p2l"

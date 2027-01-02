@@ -206,10 +206,31 @@ fn setup_for_unknown_transfer_id_is_cancelled_and_reclaimed_end_to_end() {
     assert!(server_cancelled);
     assert!(client_cancelled);
 
-    let reclaimed = test
+    let next = test
         .server
         .files()
         .reserve_file_tx()
-        .expect("reclaimed server file id");
-    assert_eq!(reclaimed.0, file_id);
+        .expect("rotated server file id");
+    assert_eq!(next.0, file_id + 1);
+}
+
+#[test]
+fn reserve_rotates_ids_and_reclaims_released_slots() {
+    let mut test = LinkLayerFileTest::new();
+    let first = test.server.files().reserve_file_tx().unwrap();
+    assert_eq!(first.0, 128);
+    test.server.files().cancel_file_tx(first);
+
+    let second = test.server.files().reserve_file_tx().unwrap();
+    assert_eq!(second.0, 129);
+    test.server.files().cancel_file_tx(second);
+
+    // Exhaust the remaining 126 IDs and verify 128 is reclaimed on wrap-around.
+    for expected in 130u8..255u8 {
+        let id = test.server.files().reserve_file_tx().unwrap();
+        assert_eq!(id.0, expected);
+        test.server.files().cancel_file_tx(id);
+    }
+    let wrapped = test.server.files().reserve_file_tx().unwrap();
+    assert_eq!(wrapped.0, 128);
 }

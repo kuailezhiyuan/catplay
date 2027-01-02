@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+case "${1:-}" in
+    usboot)
+        exec /usr/sbin/p2l-reboot-fel
+        ;;
+    gadget)
+        mkdir -p /run/p2l
+        touch /run/p2l/usb-dev-override
+        if [ -r /run/p2l/iphone-probe.pid ]; then
+            pid=$(cat /run/p2l/iphone-probe.pid)
+            case "$pid" in
+                ''|*[!0-9]*) ;;
+                *) kill -TERM "$pid" 2>/dev/null || true ;;
+            esac
+        fi
+        ;;
+    *)
+        echo "Usage: $0 usboot|gadget" >&2
+        exit 2
+        ;;
+esac

@@ -156,3 +156,27 @@ async fn absent_pipe_waits_for_notification_or_negotiation_timeout() {
     assert!(gadget.burst_wakeups);
     assert!(gadget.iap2_deadline.is_none());
 }
+
+#[tokio::test]
+async fn non_carplay_session_remains_stable_without_reentering_detection() {
+    let mut gadget = CarPlayPhoneGadget {
+        iphone_instance: format!("missing-test-instance-{}", Uuid::new_v4()),
+        pinned: false,
+        udc: None,
+        gadget: None,
+        accessory: Some(AccessoryData {
+            vid: "1234".into(),
+            pid: "5678".into(),
+            manufacturer: "Honda".into(),
+            product: "Civic".into(),
+            ncm: None,
+        }),
+        accessory_iap2: None,
+        csm: Arc::new(|| Box::new(CsmSessionCallbacks::noop())),
+        burst_wakeups: false,
+        iap2_deadline: None,
+    };
+
+    let state = Ok(CarPlayPhoneGadgetStatus::NonCarPlaySession);
+    assert_eq!(gadget.render(state.clone(), Instant::now()).await, state);
+}

@@ -292,12 +292,12 @@ async fn a_queued_media_frame_does_not_advance_the_probe_clock() {
         async fn send(&mut self, _: Chunk) -> std::io::Result<()> {
             panic!("expected a confirmed call write")
         }
-        async fn start_confirmed(&mut self, _: Chunk) -> std::io::Result<openlife_md::transport::WriteCompletion> {
+        async fn start_confirmed(&mut self, _: Chunk) -> std::io::Result<openlife_md::transport::WriteStart> {
             let ack = self.0.take().unwrap();
-            Ok(Box::pin(async move {
+            Ok(openlife_md::transport::WriteStart::Pending(Box::pin(async move {
                 ack.await.unwrap();
                 Ok(())
-            }))
+            })))
         }
     }
     let (link, monitor) = fixture();
@@ -326,7 +326,7 @@ async fn a_queued_media_frame_does_not_advance_the_probe_clock() {
         channel: 3,
         body: frame::encode(3, id::MEDIA_DATA, 0, &data),
     };
-    let mut writing = transport.start_confirmed(frame.clone()).await.unwrap();
+    let mut writing = transport.start_confirmed(frame.clone()).await.unwrap().into_pending().unwrap();
     // Poll the fake transport without yielding to the real peer's FIFO.
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(writing.as_mut().poll(&mut cx).is_pending());

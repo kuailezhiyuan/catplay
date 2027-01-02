@@ -2,6 +2,7 @@
 mod diagnostics;
 mod helper;
 mod http;
+mod iphone_probe;
 mod proxy;
 
 pub use diagnostics::{BUNDLE_INPUT_BUDGET, SOURCE_BUDGET};
@@ -18,9 +19,12 @@ use std::{
 pub struct Config {
     pub assets: PathBuf,
     pub runtime: PathBuf,
+    pub persist_dir: PathBuf,
     pub diagnostics: PathBuf,
     pub device_helper: PathBuf,
     pub app_helper: PathBuf,
+    pub iphone_probe_helper: PathBuf,
+    pub usb_probe_helper: PathBuf,
     pub reboot: PathBuf,
     pub dmesg: PathBuf,
     pub app_socket: PathBuf,
@@ -33,9 +37,12 @@ impl Default for Config {
         Self {
             assets: "/usr/share/p2l/web".into(),
             runtime: "/run/p2l".into(),
+            persist_dir: "/persist/p2l".into(),
             diagnostics: "/persist/diagnostics".into(),
             device_helper: "/usr/sbin/p2l-device".into(),
             app_helper: "/usr/sbin/p2l-app".into(),
+            iphone_probe_helper: "/usr/sbin/p2l-iphone-probe".into(),
+            usb_probe_helper: "/usr/sbin/p2l-usb-probe".into(),
             reboot: "/sbin/reboot".into(),
             dmesg: "/bin/dmesg".into(),
             app_socket: "/run/p2l/carlife-web.sock".into(),

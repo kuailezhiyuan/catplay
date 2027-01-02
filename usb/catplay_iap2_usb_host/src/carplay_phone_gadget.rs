@@ -317,6 +317,7 @@ impl Reconcilable for CarPlayPhoneGadget {
                 && status != CarPlayPhoneGadgetStatus::ConfiguringNcm
                 && status != CarPlayPhoneGadgetStatus::WaitingForStableMulticast
                 && status != CarPlayPhoneGadgetStatus::MulticastStable
+                && status != CarPlayPhoneGadgetStatus::NonCarPlaySession
             // TODO ugly
                 && !matches!(status, CarPlayPhoneGadgetStatus::CarPlaySession { .. })
             {

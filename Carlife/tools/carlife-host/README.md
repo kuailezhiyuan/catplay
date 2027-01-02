@@ -1,4 +1,23 @@
-# Mac CarLife HU
+# CarLife head-unit testing
+
+## Interactive testing with OpenLife HU Web
+
+Use [hu-web](hu-web) for live tests. Stop any Python HU session first. Install
+`openlife-hu-web` on PATH or set `OPENLIFE_RS` to an OpenLife checkout
+(default `~/Documents/openlife-rs`). Building from source requires Rust and libusb.
+
+```sh
+Carlife/tools/carlife-host/hu-web DEVICE_SERIAL
+```
+
+Open [HU Web](http://127.0.0.1:8080/) in one WebCodecs-capable tab. Select
+USB AOA, Honda 20772104 and version 2.0, then click 连接 and 订阅TBT.
+Use the box’s CarLife hardware tests to check distance and PNG delivery.
+The HUD panel shows distance values and the received icon. Only the real
+instrument cluster can confirm ten-bar behavior and icon support. Export
+the timeline before disconnecting.
+
+## Python regression and capture tool
 
 [hu.py](hu.py) is the desktop USB CarLife 2.0 head-unit simulator for the
 CarPlay → box PCM → CarLife → USB AOA path. It uses real CarLife binary framing

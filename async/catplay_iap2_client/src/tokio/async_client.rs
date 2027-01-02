@@ -212,6 +212,17 @@ impl CsmClientHandle for AsyncHandle {
             .map(|t| t.0)
     }
 
+    fn send_file_cancel_reserved(&self, file_id: u8) {
+        if !self.files_enabled {
+            return;
+        }
+        self.link
+            .lock()
+            .unwrap()
+            .files()
+            .cancel_file_tx(FileTransferReserved(file_id));
+    }
+
     fn send_file(&self, file_id: u8, file_type: u16, setup_data: &[u8], source: Vec<u8>) {
         if !self.files_enabled {
             log::error!("reject FILE transfer {file_id}: this iAP2 session accepts only control messages");
@@ -402,7 +413,7 @@ impl AsyncClient {
                         size,
                         file_type,
                         setup_data: setup_data.clone(),
-                        data: Vec::with_capacity(size as _),
+                        data: Vec::with_capacity(size.min(64 * 1024) as _),
                     },
                 );
 

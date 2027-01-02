@@ -2,6 +2,7 @@
 mod audio_arbiter;
 pub(crate) mod audio_proxy;
 mod pcm;
+pub(crate) mod usb_alsa;
 
 pub(crate) use audio_arbiter::{AudioArbiter, DIAGNOSTIC_VOICE};
 use std::sync::atomic::AtomicU64;

@@ -85,6 +85,29 @@ async function main() {
           return clipped;
         })()`,returnByValue:true},sessionId);
         assert.deepEqual(labels.value,[], 'Audio options must fit the phone select');
+        const {result:hud}=await rpc('Runtime.evaluate',{expression:`(async()=>{
+          const byId=id=>document.getElementById(id);
+          for(const input of document.querySelectorAll('[data-hud-field]')){
+            const max=input.id==='hud-speed'?120:255;
+            for(const value of ['','-1','0.5',String(max+1),'0',String(max)]){
+              input.value=value;
+              if(input.checkValidity()!==(value==='0'||value===String(max)))return input.id+' '+value;
+            }
+          }
+          const fixtureFetch=window.fetch;
+          window.fetch=(url,options)=>url==='/carlife/api/diag/test_hud'
+            ? Promise.resolve(new Response(JSON.stringify({mode:'assistant',queued:true,peer_display_confirmed:false})))
+            : fixtureFetch(url,options);
+          const button=byId('hud-assistant');
+          button.click();
+          window.fetch=fixtureFetch;
+          if(button.disabled)await new Promise(resolve=>{
+            const observer=new MutationObserver(()=>{observer.disconnect();resolve();});
+            observer.observe(button,{attributeFilter:['disabled']});
+          });
+          return byId('hud-notes').querySelector('textarea')?.getBoundingClientRect().height>=44 || byId('hud-result').textContent;
+        })()`,awaitPromise:true,returnByValue:true},sessionId);
+        assert.equal(hud.value,true,'Check HUD input ranges and mobile note size');
         const {result:expanded}=await rpc('Runtime.evaluate',{expression:`(()=>{return {viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,undersized:[...document.querySelectorAll('button,input,select')].filter(e=>e.getBoundingClientRect().width>0&&e.type!=='checkbox'&&e.getBoundingClientRect().height<44).map(e=>e.dataset.path||e.id)};})()`,returnByValue:true},sessionId);
         reports.push({page,width,expanded:true,...expanded.value});assert.equal(expanded.value.documentWidth,width);assert.equal(expanded.value.undersized.length,0);
         const full=await rpc('Page.captureScreenshot',{format:'png',captureBeyondViewport:true},sessionId);fs.writeFileSync(path.join(output,`carlife-${width}-expanded.png`),Buffer.from(full.data,'base64'));

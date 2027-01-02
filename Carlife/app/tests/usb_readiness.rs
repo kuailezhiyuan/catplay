@@ -1,4 +1,5 @@
 use super::*;
+use crate::carlife_output::native_bridge::NativeBridgeListener;
 use crate::{config::Config, monitor::Monitor, proxy_rpc::car_manager::CarManager};
 use catplay_carplay::carplay_rx::sink::AirPlayServerShared;
 use openlife_md::{
@@ -9,7 +10,7 @@ use std::{
     fs::File,
     os::{fd::OwnedFd, unix::net::UnixStream},
 };
-use tokio::time::timeout;
+use tokio::{io::AsyncReadExt, time::timeout};
 
 struct Probe {
     attempts: usize,
@@ -47,6 +48,7 @@ async fn same_descriptor_keeps_the_first_frame_and_idle_heartbeat() {
     use openlife_md::transport::Multiplexed;
     let link = CarManager::new(Config::default());
     let host = Host {
+        native_usb: false,
         link,
         monitor: Monitor::new(crate::diagnostics::Diagnostics::new()),
         shared: AirPlayServerShared::new(),
@@ -93,4 +95,45 @@ async fn same_descriptor_keeps_the_first_frame_and_idle_heartbeat() {
 async fn linux_file_write_reaches_the_driver_even_for_an_empty_slice() {
     let device = OpenOptions::new().write(true).open("/dev/full").unwrap();
     assert_eq!(wait_for_aoa(&device).await.unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+}
+
+#[tokio::test]
+async fn native_readiness_follows_iap2_session_and_app_restart() {
+    assert!(
+        timeout(Duration::from_millis(120), wait_for_native_session())
+            .await
+            .is_err()
+    );
+    let listener = NativeBridgeListener::bind().unwrap();
+    let connect_and_accept = || async {
+        let (client, server) = tokio::try_join!(
+            timeout(Duration::from_secs(1), wait_for_native_session()),
+            timeout(Duration::from_secs(1), listener.accept()),
+        )
+        .unwrap();
+        (client.unwrap(), server.unwrap())
+    };
+    let (first, first_server) = connect_and_accept().await;
+    drop(first);
+    drop(first_server);
+    let (mut second, second_server) = connect_and_accept().await;
+    assert!(
+        timeout(Duration::from_millis(20), second.read(&mut [0]))
+            .await
+            .is_err()
+    );
+    drop(second_server);
+    drop(listener);
+    assert_eq!(
+        timeout(Duration::from_secs(1), second.read(&mut [0]))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    assert!(
+        timeout(Duration::from_millis(120), wait_for_native_session())
+            .await
+            .is_err()
+    );
 }
