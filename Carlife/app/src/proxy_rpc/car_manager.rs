@@ -523,13 +523,16 @@ impl CarManager {
                             link.release_phone(phone);
                         }
                     }
-                    TxAdapterOp::Modes { speech, phone_call } => {
+                    TxAdapterOp::Modes {
+                        speech,
+                        phone_call,
+                        phone_call_controller,
+                    } => {
                         link.speech_mode(phone, speech);
-                        let hangup = link.phone_call_mode(phone, phone_call);
-                        if phone_call {
+                        link.phone_call_mode(phone, phone_call);
+                        let hangup = link.phone_call_controller_mode(phone, phone_call_controller);
+                        if phone_call_controller {
                             link.0.main_audio_recovery.cancel_waiting(Some(phone), "call active");
-                        } else if speech.mode != catplay_carplay::modes::SpeechMode::None {
-                            link.0.main_audio_recovery.cancel_waiting(Some(phone), "speech active");
                         }
                         if hangup && let Some(session) = phones.get(&phone).cloned() {
                             link.0.main_audio_recovery.start_hangup(&link, phone, session, &monitor);

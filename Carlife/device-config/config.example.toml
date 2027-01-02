@@ -19,9 +19,9 @@ carlife_tcp_bind = "127.0.0.1"
 
 [hangup_recovery]
 # "off" disables automatic recovery after phone hangup.
-# "borrow" runs BorrowMainAudio -> UnborrowMainAudio; "take" runs TakeMainAudio -> UntakeMainAudio.
-mode = "borrow"
-delay_ms = 100
+# "take" (default) runs TakeMainAudio -> UntakeMainAudio; "borrow" runs BorrowMainAudio -> UnborrowMainAudio.
+mode = "take"
+delay_ms = 0
 
 [audio_latencies_ms.media]
 input = 0

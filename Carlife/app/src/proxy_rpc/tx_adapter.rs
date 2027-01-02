@@ -22,6 +22,7 @@ pub(super) enum TxAdapterOp {
     Modes {
         speech: SpeechState,
         phone_call: bool,
+        phone_call_controller: bool,
     },
     Release,
     Screen(oneshot::Sender<ScreenReceiverSinkBox>),

@@ -330,8 +330,8 @@
   };
   const hangupHelp = {
     off:'挂断后不自动执行主音频恢复，适用于非原车 HFP 或无需兼容处理的车型。保存后立即热生效。',
-    borrow:'挂断后等待设定延迟，若无通话且 Siri 空闲，执行 BorrowMainAudio → UnborrowMainAudio。保存后立即热生效。',
-    take:'挂断后等待设定延迟，若无通话且 Siri 空闲，执行 TakeMainAudio → UntakeMainAudio。保存后立即热生效。'
+    borrow:'挂断后立即（或等待设定延迟）执行 BorrowMainAudio → UnborrowMainAudio；默认 Take · 0 ms。保存后立即热生效。',
+    take:'挂断后立即（或等待设定延迟）执行 TakeMainAudio → UntakeMainAudio（默认 Take · 0 ms，与原厂一致）。保存后立即热生效。'
   };
   function updateAudioFields() {
     show('siri-help', siriHelp[fields.siri_reply_channel.value]);

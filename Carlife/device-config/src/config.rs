@@ -69,8 +69,8 @@ impl From<MainAudioRecoveryAction> for HangupRecoveryMode {
 #[serde(rename_all = "snake_case")]
 pub enum HangupRecoveryMode {
     Off,
-    #[default]
     Borrow,
+    #[default]
     Take,
 }
 
@@ -102,8 +102,8 @@ pub struct HangupRecoveryConfig {
 impl Default for HangupRecoveryConfig {
     fn default() -> Self {
         Self {
-            mode: HangupRecoveryMode::Borrow,
-            delay_ms: 100,
+            mode: HangupRecoveryMode::Take,
+            delay_ms: 0,
         }
     }
 }
