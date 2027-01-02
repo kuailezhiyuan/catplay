@@ -45,6 +45,7 @@ impl CancelledWait {
             self.meta.delay_ms,
             "skipped",
             None,
+            None,
             Some(reason),
         );
     }
@@ -181,16 +182,17 @@ impl MainAudioRecovery {
                 Some(cfg.delay_ms),
                 "skipped",
                 None,
+                None,
                 Some("hangup recovery disabled"),
             );
             return;
         };
         let delay_ms = cfg.delay_ms;
         // Hold arbiter.voice() across gate check and Waiting/InFlight transition (voice -> inner).
-        // When delay_ms == 0, changeModes runs concurrently with the modesChanged 200 OK; the default 100 ms avoids that race.
+        // Default delay_ms == 0 dispatches immediately (matching factory firmware).
         let decision = link.with_auto_recovery_gate(phone, |allowed| {
             if !allowed {
-                return StartDecision::Skip("speech or call still active");
+                return StartDecision::Skip("phone disconnected or call active");
             }
             let mut inner = self.inner.lock().expect("main audio recovery mutex poisoned");
             if !matches!(inner.state, State::Idle) {
@@ -245,7 +247,8 @@ impl MainAudioRecovery {
                             Some(delay_ms),
                             "skipped",
                             None,
-                            Some("speech or call still active"),
+                            None,
+                            Some("phone disconnected or call active"),
                         );
                     }
                     WaitDecision::Cancelled => {}
@@ -262,6 +265,7 @@ impl MainAudioRecovery {
                     cfg.mode,
                     Some(delay_ms),
                     "skipped",
+                    None,
                     None,
                     Some(reason),
                 );
@@ -298,40 +302,40 @@ fn spawn_rpc(
     let mode_cfg = HangupRecoveryMode::from(action);
     tokio::spawn(async move {
         let guard = InFlightGuard(link);
-        let result = super::rx_bridge::recover_main_audio(session, &monitor, action, source).await;
-        let payload = match result {
-            Ok(state) => {
-                let main_audio = format!("{:?}", state.main_audio);
-                record_status(
-                    monitor.diagnostics(),
-                    source,
-                    mode_cfg,
-                    delay_ms,
-                    "ok",
-                    Some(main_audio.clone()),
-                    None,
-                );
-                Ok(json!({
-                    "ok": true,
-                    "action": "recover_main_audio",
-                    "mode": action.as_str(),
-                    "delay_ms": delay_ms,
-                    "main_audio": main_audio,
-                }))
-            }
-            Err(error) => {
-                let message = error.to_string();
-                record_status(
-                    monitor.diagnostics(),
-                    source,
-                    mode_cfg,
-                    delay_ms,
-                    "error",
-                    None,
-                    Some(&message),
-                );
-                Err(error)
-            }
+        let outcome = super::rx_bridge::recover_main_audio(session, &monitor, action, source).await;
+        let steps = outcome.steps_json();
+        let payload = if outcome.is_ok() {
+            record_status(
+                monitor.diagnostics(),
+                source,
+                mode_cfg,
+                delay_ms,
+                "ok",
+                outcome.main_audio.clone(),
+                Some(steps.clone()),
+                None,
+            );
+            Ok(json!({
+                "ok": true,
+                "action": "recover_main_audio",
+                "mode": action.as_str(),
+                "delay_ms": delay_ms,
+                "main_audio": outcome.main_audio,
+                "steps": steps,
+            }))
+        } else {
+            let message = outcome.error_summary().expect("error summary when step failed");
+            record_status(
+                monitor.diagnostics(),
+                source,
+                mode_cfg,
+                delay_ms,
+                "error",
+                outcome.main_audio.clone(),
+                Some(steps),
+                Some(&message),
+            );
+            Err(message.into())
         };
         // Reset to Idle before waking callers so is_idle() is true once await returns.
         drop(guard);
@@ -348,6 +352,7 @@ fn record_status(
     delay_ms: Option<u32>,
     result: &'static str,
     main_audio: Option<String>,
+    steps: Option<Value>,
     error: Option<&str>,
 ) {
     let at_ms = diagnostics.uptime_ms();
@@ -359,6 +364,7 @@ fn record_status(
             "delay_ms": delay_ms,
             "result": result,
             "main_audio": main_audio,
+            "steps": steps,
             "error": error,
             "at_ms": at_ms,
         }),

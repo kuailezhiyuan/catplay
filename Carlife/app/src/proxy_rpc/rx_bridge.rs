@@ -356,6 +356,7 @@ impl AirPlayReceiverSink for Receiver {
             .change(TxAdapterOp::Modes {
                 speech: modes.speech,
                 phone_call: modes.phone_call != EntityEnum::None,
+                phone_call_controller: modes.phone_call == EntityEnum::Controller,
             })
             .await
         {
@@ -382,12 +383,59 @@ impl AirPlayReceiverSink for Receiver {
     }
 }
 
+pub(crate) struct MainAudioRecoveryOutcome {
+    pub(crate) acquire_step: &'static str,
+    pub(crate) acquire_name: &'static str,
+    pub(crate) acquire_error: Option<String>,
+    pub(crate) release_step: &'static str,
+    pub(crate) release_name: &'static str,
+    pub(crate) release_error: Option<String>,
+    pub(crate) main_audio: Option<String>,
+}
+
+impl MainAudioRecoveryOutcome {
+    pub(crate) fn is_ok(&self) -> bool {
+        self.acquire_error.is_none() && self.release_error.is_none()
+    }
+
+    pub(crate) fn steps_json(&self) -> serde_json::Value {
+        json!({
+            "acquire": {
+                "step": self.acquire_step,
+                "ok": self.acquire_error.is_none(),
+                "error": self.acquire_error,
+            },
+            "release": {
+                "step": self.release_step,
+                "ok": self.release_error.is_none(),
+                "error": self.release_error,
+            },
+        })
+    }
+
+    pub(crate) fn error_summary(&self) -> Option<String> {
+        if self.is_ok() {
+            return None;
+        }
+        let acq = match &self.acquire_error {
+            None => format!("{} 成功", self.acquire_name),
+            Some(err) => format!("{} 失败: {err}", self.acquire_name),
+        };
+        let rel = match (&self.release_error, &self.main_audio) {
+            (None, Some(main_audio)) => format!("{} 成功 (main_audio={main_audio})", self.release_name),
+            (None, None) => format!("{} 成功", self.release_name),
+            (Some(err), _) => format!("{} 失败: {err}", self.release_name),
+        };
+        Some(format!("{acq}; {rel}"))
+    }
+}
+
 pub(crate) async fn recover_main_audio(
     session: AirPlayReceiverHandleRef,
     monitor: &Monitor,
     mode: MainAudioRecoveryAction,
     source: &'static str,
-) -> crate::AppResult<AirPlayModeState> {
+) -> MainAudioRecoveryOutcome {
     let (acquire_step, release_step, acquire_name, release_name) = match mode {
         MainAudioRecoveryAction::Take => ("take_audio", "untake_audio", "TakeMainAudio", "UntakeMainAudio"),
         MainAudioRecoveryAction::Borrow => ("borrow_audio", "unborrow_audio", "BorrowMainAudio", "UnborrowMainAudio"),
@@ -411,34 +459,53 @@ pub(crate) async fn recover_main_audio(
                 .await
         }
     };
-    if let Err(error) = acquire {
-        monitor.diagnostics().timeline("app->phone", "main_audio.recovery", || {
-            json!({"source":source,"mode":mode.as_str(),"step":acquire_step,"ok":false,"error":format!("{error:?}")})
-        });
-        monitor.error(&format!("{acquire_name} MainAudio ({source})"), &error);
-        return Err(format!("{acquire_name} 失败: {error:?}").into());
-    }
-    monitor.diagnostics().timeline("app->phone", "main_audio.recovery", || {
-        json!({"source":source,"mode":mode.as_str(),"step":acquire_step,"ok":true})
-    });
+    let acquire_error = match acquire {
+        Ok(_) => {
+            monitor.diagnostics().timeline("app->phone", "main_audio.recovery", || {
+                json!({"source":source,"mode":mode.as_str(),"step":acquire_step,"ok":true})
+            });
+            None
+        }
+        Err(error) => {
+            let detail = format!("{error:?}");
+            monitor.diagnostics().timeline("app->phone", "main_audio.recovery", || {
+                json!({"source":source,"mode":mode.as_str(),"step":acquire_step,"ok":false,"error":detail})
+            });
+            monitor.error(&format!("{acquire_name} MainAudio ({source})"), &error);
+            Some(detail)
+        }
+    };
+    // Always attempt the paired release even when acquire returned an error
+    // (for example, status=0 without params).
     let release = match mode {
         MainAudioRecoveryAction::Take => session.untake_audio().await,
         MainAudioRecoveryAction::Borrow => session.unborrow_audio().await,
     };
-    match release {
+    let (main_audio, release_error) = match release {
         Ok(state) => {
+            let main_audio = format!("{:?}", state.main_audio);
             monitor.diagnostics().timeline("app->phone", "main_audio.recovery", || {
-                json!({"source":source,"mode":mode.as_str(),"step":release_step,"ok":true,"main_audio":format!("{:?}", state.main_audio)})
+                json!({"source":source,"mode":mode.as_str(),"step":release_step,"ok":true,"main_audio":main_audio})
             });
-            Ok(state)
+            (Some(main_audio), None)
         }
         Err(error) => {
+            let detail = format!("{error:?}");
             monitor.diagnostics().timeline("app->phone", "main_audio.recovery", || {
-                json!({"source":source,"mode":mode.as_str(),"step":release_step,"ok":false,"error":format!("{error:?}")})
+                json!({"source":source,"mode":mode.as_str(),"step":release_step,"ok":false,"error":detail})
             });
             monitor.error(&format!("{release_name} MainAudio ({source})"), &error);
-            Err(format!("{release_name} 失败: {error:?}").into())
+            (None, Some(detail))
         }
+    };
+    MainAudioRecoveryOutcome {
+        acquire_step,
+        acquire_name,
+        acquire_error,
+        release_step,
+        release_name,
+        release_error,
+        main_audio,
     }
 }
 

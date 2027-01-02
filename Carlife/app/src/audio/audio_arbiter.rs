@@ -141,6 +141,7 @@ struct Voice {
     speech: Speech,
     mic: Mic,
     phone_call: bool,
+    phone_call_controller: bool,
     phone_active_sent: bool,
     prompt_active: bool,
     session_epoch: u64,
@@ -346,6 +347,7 @@ impl CarManager {
         state.phone = phone;
         state.speech.mode = SpeechState::default();
         state.phone_call = false;
+        state.phone_call_controller = false;
         drop(media);
         let cancelled = self.0.main_audio_recovery.take_waiting_locked(None);
         drop(state);
@@ -386,6 +388,7 @@ impl CarManager {
         *state = Voice {
             phone: state.phone,
             phone_call: state.phone_call,
+            phone_call_controller: state.phone_call_controller,
             calls: state.calls.reconnect(self),
             speech: state.speech.reconnect(resume_listen, phase),
             mic: state.mic.reconnect(),
@@ -451,11 +454,18 @@ impl CarManager {
 
     pub(crate) fn with_auto_recovery_gate<R>(&self, phone: u64, f: impl FnOnce(bool) -> R) -> R {
         let state = self.arbiter().voice();
-        let allowed = state.phone == Some(phone)
-            && !state.phone_call
-            && !state.calls.blocks()
-            && state.speech.mode.mode == SpeechMode::None;
+        let allowed = state.phone == Some(phone) && !state.phone_call_controller;
         f(allowed)
+    }
+
+    pub(crate) fn phone_call_controller_mode(&self, phone: u64, active: bool) -> bool {
+        let mut state = self.arbiter().voice();
+        if state.phone != Some(phone) || state.phone_call_controller == active {
+            return false;
+        }
+        let hangup = state.phone_call_controller && !active;
+        state.phone_call_controller = active;
+        hangup
     }
 
     pub(crate) fn phone_call_mode(&self, phone: u64, active: bool) -> bool {
