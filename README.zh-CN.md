@@ -6,7 +6,7 @@
 
 [CatPlay](https://github.com/catplay-labs/catplay) 用 Rust 实现了 CarPlay 的发送端与接收端，支持 USB 有线及 Wi-Fi/蓝牙无线连接，自行实现了 AirPlay、HomeKit、MFi 和 iAP2 协议栈，无需依赖闭源 CarPlay SDK。其自带的 **Carplay2Air** 应用配合定制 Yocto 固件，运行在带 Apple MFi 芯片的平价转接盒上，用于将有线 CarPlay 车机升级为无线 CarPlay。
 
-本分支基于上游 [CatPlay `v0.40.0`（`bcbc40e`）](https://github.com/catplay-labs/catplay/commit/bcbc40e1d76dd493d4c9472a28f20911f4b95c46)，继承了上游纯 Rust 实现的 HomeKit 加密、界面渲染与 H.264 帧内编码以及音频编解码能力，保留了编译期选择输出协议的方式（`output-carplay` / `output-carlife` 互斥，当前仅实机验证了 CarLife 路径），并重点完成了两项工作：
+本分支基于上游 [CatPlay `e1cf6b0`](https://github.com/catplay-labs/catplay/commit/e1cf6b04bc2ffba7033274e017ecca68106352ae)，继承了上游纯 Rust 实现的 HomeKit 加密、界面渲染与 H.264 帧内编码以及音频编解码能力，保留了编译期选择输出协议的方式（`output-carplay` / `output-carlife` 互斥，当前仅实机验证了 CarLife 路径），并重点完成了两项工作：
 1. 适配 **LY2872**（RTL8733BS）与 **LY8952**（AIC8800D80）两款全志 V851S 公版主板（64 MiB 内存 + 16 MiB SPI NOR），提供 Yocto 固件构建层（上游 U-Boot SPL 与主线 Linux）、支持 DMA 传输的双色状态指示灯，以及内置网页控制台（设备与热点管理、参数配置与诊断日志导出）。
 2. 结合 Rust CarLife 协议库 **[OpenLife (`openlife-rs`)](https://github.com/kuailezhiyuan/openlife-rs)**，在 `Carlife/app` 中实现了 **CarPlay 转 CarLife（P2L）**（见 [CarLife 应用指南](Carlife/README.zh-CN.md)），让仅支持有线 CarLife 的车机也能使用无线 CarPlay。
 
@@ -50,6 +50,8 @@
 
 > **注意**：同名转接盒可能混用不同主板，且 `LY2872`（SPI NOR + RTL8733BS）、`LY8952`（SPI NOR + AIC8800D80）与上游 `V851S3`（NAND + AIC8800D80）虽然主控同为 V851S，但固件**互不通用**，刷机前务必核对主板与闪存型号。如需其他主板或原生有线 CarPlay 车机的预编译固件，请直接查看[上游仓库](https://github.com/catplay-labs/catplay)。
 
+上游已在搭载 SYNC 3 的福特嘉年华上[验证有线 CarPlay 连接](https://github.com/catplay-labs/catplay/pull/87)。该测试仅覆盖上游的 CarPlay 输出。
+
 ## 已知限制
 
 * **iOS 与模式**：上游仅在 iOS 26 及以上版本测试；暂不支持 CarPlay Ultra。
@@ -58,7 +60,7 @@
 
 ## 致谢
 
-* CatPlay 与 Carplay2Air 由 [catplay-labs 及贡献者](https://github.com/catplay-labs/catplay) 开发（本分支基于 `v0.40.0` / `bcbc40e`）。
+* CatPlay 与 Carplay2Air 由 [catplay-labs 及贡献者](https://github.com/catplay-labs/catplay) 开发。
 * P2L 依赖的 [OpenLife](https://github.com/kuailezhiyuan/openlife-rs)（当前锁定 `235f91c`）衍生自 [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl)。
 * 各组件来源与许可证详见 [来源与署名](Carlife/README.zh-CN.md#来源与署名)。
 * Based on [LIVI](https://github.com/f-io/LIVI) by Lasse Heitgres.

@@ -6,7 +6,7 @@ English · [简体中文](README.zh-CN.md)
 
 [CatPlay](https://github.com/catplay-labs/catplay) implements both the transmitter and receiver sides of CarPlay in Rust, supporting wired USB as well as wireless Wi-Fi and Bluetooth connections. It provides its own AirPlay, HomeKit, MFi, and iAP2 protocol stacks for embedded Linux without relying on a proprietary CarPlay SDK. Its bundled **Carplay2Air** application runs on low-cost adapters with an Apple MFi chip using custom Yocto-based firmware to add wireless CarPlay to cars that only support wired CarPlay.
 
-This fork builds on upstream [CatPlay `v0.40.0` (`bcbc40e`)](https://github.com/catplay-labs/catplay/commit/bcbc40e1d76dd493d4c9472a28f20911f4b95c46), inheriting upstream's pure-Rust HomeKit cryptography, UI rendering/H.264 intra encoding, and audio codecs. It keeps compile-time output selection (`output-carplay` and `output-carlife` are mutually exclusive; only the CarLife output has been verified on hardware in this fork) and focuses on two additions:
+This fork builds on upstream [CatPlay `e1cf6b0`](https://github.com/catplay-labs/catplay/commit/e1cf6b04bc2ffba7033274e017ecca68106352ae), inheriting upstream's pure-Rust HomeKit cryptography, UI rendering/H.264 intra encoding, and audio codecs. It keeps compile-time output selection (`output-carplay` and `output-carlife` are mutually exclusive; only the CarLife output has been verified on hardware in this fork) and focuses on two additions:
 1. Porting to the **LY2872** (RTL8733BS) and **LY8952** (AIC8800D80) Allwinner V851S reference boards (64 MiB RAM + 16 MiB SPI NOR), complete with a Yocto firmware layer (upstream U-Boot SPL and mainline Linux), DMA-backed dual-color status LED feedback, and a built-in web console for device/hotspot management, configuration, and diagnostic log export.
 2. Implementing **CarPlay-to-CarLife (P2L)** in `Carlife/app` on top of the Rust CarLife library **[OpenLife (`openlife-rs`)](https://github.com/kuailezhiyuan/openlife-rs)** (see the [CarLife application guide](Carlife/README.md)), enabling wireless CarPlay on head units that only support wired Baidu CarLife.
 
@@ -50,6 +50,8 @@ This fork's Yocto firmware and recovery tools support two V851S SPI NOR referenc
 
 > **Note**: Adapters sold under the same product name may ship with different PCBs. Although `LY2872` (SPI NOR + RTL8733BS), `LY8952` (SPI NOR + AIC8800D80), and upstream `V851S3` (NAND + AIC8800D80) share the V851S SoC, their firmware images are **not** interchangeable—always verify your board and flash type before flashing. For other boards or prebuilt wired-CarPlay firmware, refer directly to the [upstream repository](https://github.com/catplay-labs/catplay).
 
+Upstream [verified wired CarPlay on a Ford Fiesta with SYNC 3](https://github.com/catplay-labs/catplay/pull/87). That test covered upstream CarPlay output only.
+
 ## Known Limitations
 
 * **iOS & modes**: Upstream has only been tested on iOS 26 and later; CarPlay Ultra is not supported.
@@ -58,7 +60,7 @@ This fork's Yocto firmware and recovery tools support two V851S SPI NOR referenc
 
 ## Acknowledgments
 
-* CatPlay and Carplay2Air are developed by [catplay-labs and contributors](https://github.com/catplay-labs/catplay) (this fork is based on `v0.40.0` / `bcbc40e`).
+* CatPlay and Carplay2Air are developed by [catplay-labs and contributors](https://github.com/catplay-labs/catplay).
 * [OpenLife](https://github.com/kuailezhiyuan/openlife-rs) (pinned at `235f91c` in P2L) is derived from [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl).
 * See [Sources and notices](Carlife/README.md#sources-and-notices) for component provenance and licenses.
 * Based on [LIVI](https://github.com/f-io/LIVI) by Lasse Heitgres.
